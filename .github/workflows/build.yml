@@ -19,18 +19,18 @@ jobs:
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew assembleRelease
-      - run: cp app/build/outputs/apk/release/app-release.apk ExpenseTracker.apk
+      - run: cp app/build/outputs/apk/release/app-release.apk ExpenseBook.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: expense-tracker-apk
-          path: ExpenseTracker.apk
+          name: expense-book-apk
+          path: ExpenseBook.apk
       # Replace the "latest" release so the newest APK is always one tap away on the phone.
       - name: Publish to Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest ExpenseTracker.apk \
+          gh release create latest ExpenseBook.apk \
             --target "${{ github.sha }}" \
-            --title "Expense Tracker (latest)" \
-            --notes "Tap **ExpenseTracker.apk** below to download, then open it on your phone to install. Setup steps are in the README."
+            --title "Expense Book (latest)" \
+            --notes "Tap **ExpenseBook.apk** below to download, then open it on your phone to install. No permissions needed. Before installing an update, use ⋮ → Back up my data."

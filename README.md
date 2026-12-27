@@ -1,73 +1,54 @@
-# SMS Expense Tracker
+# Expense Book
 
-**Use [`paytm-import/`](paytm-import/README.md).** It imports your Paytm statement into the Google Sheet:
-no app to install, and it includes payments under ₹500 that banks no longer send SMS for.
+An offline Android app for your expenses, in the same layout as your Excel workbook:
+**CarTracker**, **BikeTracker** and **Expenses**.
 
-The Android app below is kept for reference. Android blocks its SMS permission on many phones when it isn't
-installed from the Play Store.
+- **Import a Paytm statement** and payments are sorted automatically by Paytm's tags
+  (Food → food, Groceries → Grocery, Shopping → shopping, Medical → Medicine, Travel → travel…)
+  and by what you chose before for the same payee.
+- **It asks only about unclear payments:** fuel (Car or Bike?), money sent to people, and Miscellaneous.
+- **Export to Excel** in your format (the three sheets plus Total Expense) whenever you want.
+- **No permissions and no internet.** Everything stays on the phone.
+
+## Install
+
+Open this link on your phone and install the APK:
+https://github.com/dipeshsuthar007-cmyk/Sms-Expense-check-/releases/download/latest/ExpenseBook.apk
+
+Android asks to allow installing from your browser the first time. If you installed the older
+"Expense Tracker" SMS app, uninstall it; this app replaces it.
+
+## First time
+
+1. **Optional:** ⋮ → **Import my old expense workbook**, and pick your current Excel file.
+   This year's CarTracker, BikeTracker and Expenses rows come in. Other tabs aren't read.
+2. **Import a Paytm statement:** in Paytm, **Balance & History → Download Statement → Excel**,
+   then tap the download notification → **Share → Expense Book**.
+   (Or tap **Import Paytm statement** in the app and pick the file.)
+
+## Every few weeks
+
+1. Download a new Paytm statement and share it to Expense Book. Overlapping dates are fine:
+   a payment is never imported twice.
+2. Open **To sort** and answer the few questions: tick 🚗 Car, 🏍 Bike or 🧾 General, pick what it was for, and tap **Add**,
+   or **Skip** it. Your answer is remembered for that payee.
+3. Payments already typed into your workbook by hand (same day and amount) are skipped automatically.
+   See ⋮ → **Skipped payments** to put one back.
+
+Tap any expense in Car, Bike or General to edit or delete it. **＋ Add expense by hand** covers cash.
+
+## Export and backup
+
+- ⋮ → **Export to Excel** saves `Expenses <year>.xlsx`. Save it to Drive to open in Google Sheets.
+- ⋮ → **Back up my data** saves everything to one file. **Before installing an update, back up**,
+  then after installing use ⋮ → **Restore from backup**. (Updates may be signed differently, and then
+  Android asks you to uninstall the old version first.)
 
 ---
 
-## Android app (old)
+Older approaches, kept for reference: [`paytm-import/`](paytm-import/README.md) (a Google Apps Script page)
+and the SMS app below (Android blocks its SMS permission when it isn't installed from the Play Store).
 
-An Android app that reads your bank SMS, lists each payment, and lets you tick where it goes:
-**Car → CarTracker**, **Bike → BikeTracker**, **General → Expenses** in your Google Sheet.
-No other sheet is ever touched, and old rows are never changed.
+## SMS app (old, code removed)
 
-### Setup (about 10 minutes, one time)
-
-### Step 1: Connect the Google Sheet
-
-1. Open your Google Sheet on a computer (or "Desktop site" in Chrome on your phone).
-2. Click **Extensions → Apps Script**.
-3. Delete what is in the editor, then paste all of [`apps-script/Code.gs`](apps-script/Code.gs).
-4. On line 12, change `CHANGE-ME-to-something-only-you-know` to your own secret word, e.g. `rupee-tracker-4821`.
-5. Click 💾 **Save**.
-6. Optional check: pick `testSetup` in the function list at the top, click **Run**, and allow access.
-   The log should say all three sheets are found.
-7. Click **Deploy → New deployment** → ⚙ **Web app**:
-   - Execute as: **Me**
-   - Who has access: **Anyone**
-   - Click **Deploy**, then **Authorize access** and allow it. Google shows a warning
-     ("Google hasn't verified this app") because you wrote the script yourself. Click **Advanced → Go to … (unsafe)**.
-8. Copy the **Web app URL** (it ends in `/exec`).
-
-"Anyone" only means the link works without a Google login. Nothing is written without your secret word.
-
-### Step 2: Install the app
-
-1. Download `ExpenseTracker.apk` to your phone and open it.
-2. If asked, allow **Install unknown apps** for your browser or Files app.
-3. If Play Protect warns about an unknown app, tap **More details → Install anyway**.
-4. Open **Expense Tracker** and allow **SMS** and **Notifications**.
-   - On Android 13+, if SMS permission is greyed out: Settings → Apps → Expense Tracker →
-     ⋮ (top right) → **Allow restricted settings**, then grant SMS.
-5. Tap **Set up** (or menu ⋮ → Google Sheet link), paste the Web app URL and your secret word,
-   then tap **Test**. You should see "✓ Connected to …". Tap **Save**.
-
-### Using it
-
-- Each bank debit SMS becomes a card under **To sort**, and you get a notification.
-- **1. Which sheet?** tick 🚗 Car, 🏍 Bike or 🧾 General.
-- **2. What for?** choose from the dropdown (Petrol, CNG, Toll… / food, shopping, taxi…)
-  or pick **✏️ Type my own…**.
-- Optional **Note**: prefilled with who you paid; change it or clear it.
-- Tap **Add to sheet**, or tick several and tap **Add all ticked to sheet**.
-- Not an expense? Tap **Skip**. You can move it back from the Skipped tab.
-- The app remembers your choice per payee. Next time the same payee shows up already ticked,
-  and the notification has an **Add as Car · CNG** button.
-
-What gets written: Day (column A), Month (B), Amount (C), Category, Notes.
-Odometer stays empty. A payment is never added twice.
-
-Only messages from the day you install are picked up. For earlier ones: menu ⋮ → **Load older messages**.
-
-#### Messages that are ignored on purpose
-Credits, OTPs, "amount blocked / UPI mandate", credit-card bill generated / due, payments to CRED or
-credit-card bill payments (the card spends were already counted), refunds, failed or declined payments,
-and messages from personal phone numbers.
-
-### Building
-
-`gradle assembleRelease` (needs the Android SDK, platform 34). On GitHub, the
-**Build APK** workflow builds it on every push to `main`; download it from the run's Artifacts.
+The SMS reading app is in the git history (commit 9a8b7a7). It needed SMS permission, which Android blocks for apps not from the Play Store, and banks are dropping SMS for payments up to ₹500.
