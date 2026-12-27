@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paytm → Expenses</title>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<style>
+  :root { --green:#1E7A4C; --green-soft:#E3F1EA; --grey:#6B7280; --line:#E5E7EB; --warn:#9A5B00; --warn-bg:#FFF4CE; --page:#F2F4F3; }
+  * { box-sizing: border-box; }
+  body { margin:0; font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--page); color:#111; padding-bottom:96px; }
+  header { background:var(--green); color:#fff; padding:14px 16px; }
+  header h1 { margin:0; font-size:19px; }
+  header p { margin:2px 0 0; font-size:13px; opacity:.85; }
+  main { padding:12px; max-width:640px; margin:0 auto; }
+  .panel { background:#fff; border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:12px; }
+  .pick { display:block; text-align:center; background:var(--green); color:#fff; border-radius:10px; padding:14px; font-weight:600; cursor:pointer; }
+  .pick input { display:none; }
+  .muted { color:var(--grey); font-size:13px; }
+  .summary { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  .pill { background:var(--page); border-radius:999px; padding:4px 10px; font-size:13px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin-bottom:10px; }
+  .card.skip { opacity:.55; }
+  .card.ready { border-color:var(--green); }
+  .top { display:flex; justify-content:space-between; gap:8px; align-items:baseline; }
+  .amt { font-size:19px; font-weight:700; white-space:nowrap; }
+  .payee { font-weight:600; overflow-wrap:anywhere; }
+  .meta { color:var(--grey); font-size:13px; margin-top:2px; }
+  .tag { display:inline-block; background:var(--page); border-radius:6px; padding:1px 6px; font-size:12px; margin-left:4px; }
+  .warn { background:var(--warn-bg); color:var(--warn); border-radius:8px; padding:6px 8px; font-size:13px; margin-top:8px; }
+  .step { font-weight:600; font-size:14px; margin:10px 0 4px; }
+  .seg { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
+  .seg button { border:1.5px solid var(--line); background:#fff; border-radius:9px; padding:9px 2px; font-size:14px; color:#111; }
+  .seg button.on { border-color:var(--green); background:var(--green-soft); color:var(--green); font-weight:700; }
+  .seg button.on.skipbtn { border-color:var(--grey); background:#F3F4F6; color:#374151; }
+  select, input[type=text] { width:100%; font-size:16px; padding:9px 10px; border:1.5px solid var(--line); border-radius:9px; background:#fff; margin-top:2px; }
+  .row2 { display:grid; grid-template-columns:1fr; gap:6px; }
+  .bar { position:fixed; left:0; right:0; bottom:0; background:#fff; border-top:1px solid var(--line); padding:10px 12px; display:flex; gap:10px; align-items:center; }
+  .bar .info { flex:1; font-size:13px; color:var(--grey); }
+  .bar button { background:var(--green); color:#fff; border:0; border-radius:10px; padding:13px 18px; font-size:16px; font-weight:700; }
+  .bar button:disabled { background:#D1D5DB; }
+  .done { color:var(--green); font-weight:600; }
+  .err { color:#B91C1C; font-size:14px; white-space:pre-line; }
+  .hidden { display:none !important; }
+  .linkbtn { background:none; border:0; color:var(--green); font-size:14px; padding:6px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Paytm → Expenses</h1>
+  <p id="book">Adds payments to CarTracker, BikeTracker and Expenses</p>
+</header>
+<main>
+  <div class="panel" id="start">
+    <label class="pick">📄 Choose Paytm statement (Excel)
+      <input type="file" id="file" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv">
+    </label>
+    <p class="muted" style="margin:10px 0 0">In Paytm: Balance &amp; History → Download Statement → Excel.
+      Payments you already added or skipped won't show again, so overlapping dates are fine.</p>
+    <div id="status" class="muted" style="margin-top:8px"></div>
+    <div id="summary" class="summary hidden"></div>
+  </div>
+  <div id="list"></div>
+  <div id="after" class="panel hidden"></div>
+</main>
+<div class="bar hidden" id="bar">
+  <div class="info" id="barinfo"></div>
+  <button id="go">Add</button>
+</div>
+
+<!-- Pure logic (no page or Google calls), kept separate so it can be tested. -->
+<script id="logic">
+var SHEET_IDS = ['CarTracker', 'BikeTracker', 'Expenses'];
+var VEHICLE = ['Petrol', 'CNG', 'Service', 'Washing', 'Puncture', 'Insurance', 'Accessories', 'Toll', 'Other'];
+var GENERAL = ['food', 'shopping', 'Grocery', 'restaurant', 'taxi', 'train', 'travel', 'Medicine',
+  'recharge', 'wifi', 'Rent', 'light bill', 'gas bill', 'haircut', 'cloths', 'Gold EMI', 'other'];
+var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+  'September', 'October', 'November', 'December'];
+
+function categoriesFor(sheet) { return sheet === 'Expenses' ? GENERAL : VEHICLE; }
+
+function norm(s) { return String(s == null ? '' : s).trim(); }
+function payeeKey(name) { return norm(name).toLowerCase().replace(/\s+/g, ' ').slice(0, 80); }
+
+/** Rows of one sheet (array of arrays of text) -> payments made, newest first as in the file. */
+function parseRows(rows) {
+  var h = -1, col = {};
+  for (var i = 0; i < Math.min(rows.length, 40) && h < 0; i++) {
+    var r = rows[i].map(function (c) { return norm(c).toLowerCase(); });
+    if (r.indexOf('date') >= 0 && r.indexOf('amount') >= 0 && r.join('|').indexOf('transaction details') >= 0) {
+      h = i;
+      r.forEach(function (name, j) {
+        if (name === 'date') col.date = j;
+        else if (name === 'time') col.time = j;
+        else if (name === 'transaction details') col.details = j;
+        else if (name.indexOf('other transaction details') === 0) col.other = j;
+        else if (name === 'your account') col.account = j;
+        else if (name === 'amount') col.amount = j;
+        else if (name.indexOf('upi ref') === 0) col.ref = j;
+        else if (name === 'tags') col.tags = j;
+        else if (name === 'remarks') col.remarks = j;
+        else if (name === 'comment') col.comment = j;
+      });
+    }
+  }
+  if (h < 0) return null;
+  var out = [];
+  for (var k = h + 1; k < rows.length; k++) {
+    var row = rows[k];
+    var amountText = norm(row[col.amount]).replace(/[,₹\s]/g, '').replace(/^Rs\.?/i, '');
+    var amount = parseFloat(amountText);
+    if (!amount || amount >= 0) continue;            // money received, empty or summary rows
+    var details = norm(row[col.details]);
+    if (/self transfer|transferred to self|to self/i.test(details)) continue;
+    var d = parseDate(row[col.date]);
+    if (!d) continue;
+    var payee = details.replace(/^(paid to|money sent to|sent to|paid for|payment to)\s+/i, '');
+    var note = [norm(row[col.comment]), norm(row[col.remarks])].filter(function (x) {
+      return x && !/^pay to bharatpe merchant$/i.test(x);
+    }).join(' · ');
+    out.push({
+      ref: norm(row[col.ref]) || (d.text + '|' + norm(row[col.time]) + '|' + amount),
+      day: d.day, month: MONTHS[d.month - 1], year: d.year, date: d.text, time: norm(row[col.time]),
+      amount: Math.round(-amount * 100) / 100,
+      payee: payee, upi: norm(row[col.other]), account: norm(row[col.account]),
+      tag: norm(row[col.tags]).replace(/^#\s*/, ''), note: note,
+    });
+  }
+  return out;
+}
+
+/** "20/12/2026" (also 20-12-2026) -> {day, month, year, text}. */
+function parseDate(v) {
+  var m = norm(v).match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/);
+  if (!m) return null;
+  var day = +m[1], month = +m[2], year = +m[3];
+  if (year < 100) year += 2000;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return { day: day, month: month, year: year, text: m[1] + '/' + m[2] + '/' + year };
+}
+
+/** Paytm's own tag -> a first guess. Fuel needs Car or Bike, so only the category is guessed. */
+function guessFromTag(tag) {
+  var t = tag.toLowerCase();
+  if (/fuel|petrol/.test(t)) return { sheet: '', fuel: true };
+  if (/grocer/.test(t)) return { sheet: 'Expenses', category: 'Grocery' };
+  if (/food|dining|restaurant/.test(t)) return { sheet: 'Expenses', category: 'food' };
+  if (/shopping/.test(t)) return { sheet: 'Expenses', category: 'shopping' };
+  if (/medical|health|pharma/.test(t)) return { sheet: 'Expenses', category: 'Medicine' };
+  if (/travel/.test(t)) return { sheet: 'Expenses', category: 'travel' };
+  if (/recharge/.test(t)) return { sheet: 'Expenses', category: 'recharge' };
+  if (/rent/.test(t)) return { sheet: 'Expenses', category: 'Rent' };
+  if (/electric/.test(t)) return { sheet: 'Expenses', category: 'light bill' };
+  if (/bill|misc/.test(t)) return { sheet: 'Expenses', category: '' };
+  return { sheet: '', category: '' };   // money transfers and anything unknown: you decide
+}
+
+/** A row in the sheet with the same day, month and amount, if any. */
+function findDuplicate(p, existing) {
+  for (var i = 0; i < existing.length; i++) {
+    var e = existing[i];
+    if (e.day === p.day && norm(e.month).toLowerCase() === p.month.toLowerCase() && Math.abs(e.amount - p.amount) < 0.01) return e;
+  }
+  return null;
+}
+
+/** Builds the starting choice for a payment from (1) past choice for the payee, (2) Paytm's tag. */
+function initialChoice(p, payees, existing) {
+  var c = { sheet: '', category: '', note: p.note || p.payee, fuel: false, dup: null, from: '' };
+  var mem = payees[payeeKey(p.payee)];
+  var g = guessFromTag(p.tag);
+  c.fuel = !!g.fuel;
+  if (mem && mem.sheet) { c.sheet = mem.sheet; c.category = mem.category || ''; c.from = 'last time'; }
+  else if (g.sheet) { c.sheet = g.sheet; c.category = g.category || ''; c.from = 'Paytm tag'; }
+  c.dup = findDuplicate(p, existing);
+  if (c.dup) c.sheet = '';   // might already be in the sheet: don't pre-tick, let the user decide
+  return c;
+}
+
+/** Category to pre-select when the user ticks a sheet by hand. */
+function defaultCategory(sheet, c) {
+  if (!c.fuel) return '';
+  if (sheet === 'CarTracker') return 'CNG';
+  if (sheet === 'BikeTracker') return 'Petrol';
+  return '';
+}
+
+function isReady(c) { return SHEET_IDS.indexOf(c.sheet) >= 0 && norm(c.category) !== ''; }
+
+function money(n) {
+  return '₹' + n.toLocaleString('en-IN', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 });
+}
+
+if (typeof module !== 'undefined') {
+  module.exports = { parseRows: parseRows, initialChoice: initialChoice, defaultCategory: defaultCategory,
+    isReady: isReady, findDuplicate: findDuplicate, guessFromTag: guessFromTag, money: money };
+}
+</script>
+
+<!-- Page -->
+<script>
+var state = { payees: {}, done: {}, existing: [] };
+var items = [];      // [{p, c}]
+var $ = function (id) { return document.getElementById(id); };
+
+function server(fn, args) {
+  return new Promise(function (resolve, reject) {
+    var r = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);
+    r[fn].apply(r, args || []);
+  });
+}
+
+$('file').addEventListener('change', function (e) {
+  var f = e.target.files[0];
+  if (!f) return;
+  $('status').textContent = 'Reading ' + f.name + '…';
+  $('after').classList.add('hidden');
+  var reader = new FileReader();
+  reader.onload = function () {
+    var payments = null;
+    try {
+      if (typeof XLSX === 'undefined') throw new Error('The Excel reader did not load. Check your internet and reload the page.');
+      var wb = XLSX.read(new Uint8Array(reader.result), { type: 'array', raw: false });
+      for (var i = 0; i < wb.SheetNames.length && !payments; i++) {
+        var rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[i]], { header: 1, raw: false, defval: '' });
+        payments = parseRows(rows);
+      }
+    } catch (err) {
+      $('status').innerHTML = '<span class="err">' + escapeHtml(err.message) + '</span>';
+      return;
+    }
+    if (!payments) {
+      $('status').innerHTML = '<span class="err">This file has no list of payments. Use the Excel file from Paytm (it has a "Passbook Payment History" tab).</span>';
+      return;
+    }
+    $('status').textContent = 'Checking your sheet…';
+    server('getState').then(function (s) {
+      state = s;
+      if (s.book) $('book').textContent = 'Adds to CarTracker, BikeTracker and Expenses in “' + s.book + '”';
+      load(payments);
+    }).catch(function (err) {
+      $('status').innerHTML = '<span class="err">Couldn\'t read your sheet: ' + escapeHtml(err.message || err) + '</span>';
+    });
+  };
+  reader.readAsArrayBuffer(f);
+  e.target.value = '';
+});
+
+function load(payments) {
+  var fresh = payments.filter(function (p) { return !state.done[p.ref]; });
+  var already = payments.length - fresh.length;
+  fresh.reverse();   // oldest first, the order rows go into the sheet
+  items = fresh.map(function (p) { return { p: p, c: initialChoice(p, state.payees, state.existing) }; });
+  $('status').textContent = '';
+  var total = fresh.reduce(function (s, p) { return s + p.amount; }, 0);
+  var dups = items.filter(function (it) { return it.c.dup; }).length;
+  $('summary').innerHTML =
+    pill(fresh.length + ' new payment' + (fresh.length === 1 ? '' : 's') + (fresh.length ? ' · ' + money(total) : '')) +
+    (already ? pill(already + ' already done') : '') +
+    (dups ? pill('⚠ ' + dups + ' may already be in your sheet') : '');
+  $('summary').classList.remove('hidden');
+  render();
+}
+
+function pill(t) { return '<span class="pill">' + escapeHtml(t) + '</span>'; }
+
+function render() {
+  var list = $('list');
+  list.innerHTML = '';
+  if (!items.length) {
+    list.innerHTML = '<div class="panel muted">Nothing new in this statement. Everything was already added or skipped.</div>';
+  }
+  items.forEach(function (it, idx) { list.appendChild(card(it, idx)); });
+  updateBar();
+}
+
+function card(it, idx) {
+  var p = it.p, c = it.c;
+  var el = document.createElement('div');
+  el.className = 'card';
+  el.innerHTML =
+    '<div class="top"><div class="payee"></div><div class="amt"></div></div>' +
+    '<div class="meta"></div>' +
+    (c.dup ? '<div class="warn"></div>' : '') +
+    '<div class="step">1. Which sheet?</div>' +
+    '<div class="seg">' +
+      '<button data-s="CarTracker">🚗 Car</button><button data-s="BikeTracker">🏍 Bike</button>' +
+      '<button data-s="Expenses">🧾 General</button><button data-s="skip" class="skipbtn">Skip</button>' +
+    '</div>' +
+    '<div class="what"><div class="step">2. What for?</div>' +
+      '<div class="row2"><select class="cat"></select><input type="text" class="own hidden" placeholder="Type the category">' +
+      '<input type="text" class="note" placeholder="Note (optional)"></div></div>';
+
+  el.querySelector('.payee').textContent = p.payee || 'Payment';
+  el.querySelector('.amt').textContent = money(p.amount);
+  el.querySelector('.meta').innerHTML = escapeHtml(p.date + ' ' + p.time.slice(0, 5) + ' · ' + p.account) +
+    (p.tag ? '<span class="tag">' + escapeHtml(p.tag) + '</span>' : '');
+  if (c.dup) {
+    el.querySelector('.warn').textContent = '⚠ Maybe already added: ' + c.dup.sheet + ' row ' + c.dup.row +
+      ' has ' + money(c.dup.amount) + ' on ' + c.dup.day + ' ' + c.dup.month + '. Tap Skip if it\'s the same payment.';
+  }
+
+  var segs = el.querySelectorAll('.seg button');
+  var what = el.querySelector('.what');
+  var sel = el.querySelector('.cat');
+  var own = el.querySelector('.own');
+  var note = el.querySelector('.note');
+  note.value = c.note;
+
+  function fillCategories() {
+    var cats = categoriesFor(c.sheet);
+    var opts = ['<option value="">— choose —</option>'];
+    cats.forEach(function (x) { opts.push('<option>' + escapeHtml(x) + '</option>'); });
+    opts.push('<option value="__own">✏️ Type my own…</option>');
+    sel.innerHTML = opts.join('');
+    if (!c.category) { sel.value = ''; own.classList.add('hidden'); }
+    else if (cats.indexOf(c.category) >= 0) { sel.value = c.category; own.classList.add('hidden'); }
+    else { sel.value = '__own'; own.value = c.category; own.classList.remove('hidden'); }
+  }
+
+  function paint() {
+    segs.forEach(function (b) { b.classList.toggle('on', b.dataset.s === c.sheet); });
+    var picked = SHEET_IDS.indexOf(c.sheet) >= 0;
+    what.classList.toggle('hidden', !picked);
+    el.classList.toggle('skip', c.sheet === 'skip');
+    el.classList.toggle('ready', isReady(c));
+    updateBar();
+  }
+
+  segs.forEach(function (b) {
+    b.addEventListener('click', function () {
+      var s = b.dataset.s;
+      if (c.sheet === s) s = '';           // tap again to untick
+      var before = c.sheet;
+      c.sheet = s;
+      if (SHEET_IDS.indexOf(s) >= 0 && s !== before) {
+        if (categoriesFor(s).indexOf(c.category) < 0 || before === '' || before === 'skip') {
+          var keep = categoriesFor(s).indexOf(c.category) >= 0 ? c.category : '';
+          c.category = keep || defaultCategory(s, c);
+        }
+        fillCategories();
+      }
+      paint();
+    });
+  });
+  sel.addEventListener('change', function () {
+    if (sel.value === '__own') { own.classList.remove('hidden'); c.category = norm(own.value); own.focus(); }
+    else { own.classList.add('hidden'); c.category = sel.value; }
+    paint();
+  });
+  own.addEventListener('input', function () { c.category = norm(own.value); paint(); });
+  note.addEventListener('input', function () { c.note = note.value; });
+
+  if (SHEET_IDS.indexOf(c.sheet) >= 0) fillCategories();
+  paint();
+  return el;
+}
+
+function counts() {
+  var add = 0, skip = 0, left = 0, sum = 0;
+  items.forEach(function (it) {
+    if (isReady(it.c)) { add++; sum += it.p.amount; }
+    else if (it.c.sheet === 'skip') skip++;
+    else left++;
+  });
+  return { add: add, skip: skip, left: left, sum: sum };
+}
+
+function updateBar() {
+  var n = counts();
+  $('bar').classList.toggle('hidden', !items.length);
+  $('go').disabled = !n.add && !n.skip;
+  $('go').textContent = n.add ? 'Add ' + n.add : (n.skip ? 'Save skips' : 'Add');
+  var parts = [];
+  if (n.add) parts.push(n.add + ' ready · ' + money(n.sum));
+  if (n.skip) parts.push(n.skip + ' skip');
+  if (n.left) parts.push(n.left + ' not sorted (kept for later)');
+  $('barinfo').textContent = parts.join(' · ');
+}
+
+$('go').addEventListener('click', function () {
+  var add = [], skips = [];
+  items.forEach(function (it) {
+    var p = it.p, c = it.c;
+    if (isReady(c)) add.push({ ref: p.ref, sheet: c.sheet, day: p.day, month: p.month, amount: p.amount,
+      category: norm(c.category), note: norm(c.note), payee: p.payee });
+    else if (c.sheet === 'skip') skips.push(p.ref);
+  });
+  $('go').disabled = true;
+  $('go').textContent = 'Adding…';
+  server('addPayments', [add, skips]).then(function (res) {
+    var handled = {};
+    add.forEach(function (a) { handled[a.ref] = 1; });
+    skips.forEach(function (r) { handled[r] = 1; });
+    if (res.errors && res.errors.length) {
+      // Keep failed ones on the list.
+      var failedSheets = {};
+      res.errors.forEach(function (e) { SHEET_IDS.forEach(function (s) { if (e.indexOf(s) === 0) failedSheets[s] = 1; }); });
+      add.forEach(function (a) { if (failedSheets[a.sheet]) delete handled[a.ref]; });
+    }
+    items.forEach(function (it) {
+      if (handled[it.p.ref]) {
+        state.done[it.p.ref] = 1;
+        if (it.c.sheet !== 'skip') state.payees[payeeKey(it.p.payee)] = { sheet: it.c.sheet, category: norm(it.c.category) };
+      }
+    });
+    items = items.filter(function (it) { return !handled[it.p.ref]; });
+    var lines = [];
+    Object.keys(res.added || {}).forEach(function (s) { lines.push('✓ ' + res.added[s] + ' added to ' + s); });
+    if (res.skipped) lines.push('✓ ' + res.skipped + ' skipped');
+    var html = '<div class="done">' + (lines.join('<br>') || 'Nothing added') + '</div>';
+    if (res.errors && res.errors.length) html += '<p class="err">' + escapeHtml(res.errors.join('\n')) + '</p>';
+    if (items.length) html += '<p class="muted">' + items.length + ' payment' + (items.length === 1 ? '' : 's') +
+      ' still to sort below. They\'ll also show next time you load a statement.</p>';
+    $('after').innerHTML = html;
+    $('after').classList.remove('hidden');
+    render();
+    window.scrollTo(0, 0);
+  }).catch(function (err) {
+    $('after').innerHTML = '<p class="err">Couldn\'t add: ' + escapeHtml(err.message || err) + '</p>';
+    $('after').classList.remove('hidden');
+    updateBar();
+  });
+});
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, function (ch) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+  });
+}
+</script>
+</body>
+</html>

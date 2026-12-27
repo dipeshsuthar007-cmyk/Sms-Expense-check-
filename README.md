@@ -1,10 +1,20 @@
 # SMS Expense Tracker
 
+**Use [`paytm-import/`](paytm-import/README.md).** It imports your Paytm statement into the Google Sheet:
+no app to install, and it includes payments under ₹500 that banks no longer send SMS for.
+
+The Android app below is kept for reference. Android blocks its SMS permission on many phones when it isn't
+installed from the Play Store.
+
+---
+
+## Android app (old)
+
 An Android app that reads your bank SMS, lists each payment, and lets you tick where it goes:
 **Car → CarTracker**, **Bike → BikeTracker**, **General → Expenses** in your Google Sheet.
 No other sheet is ever touched, and old rows are never changed.
 
-## Setup (about 10 minutes, one time)
+### Setup (about 10 minutes, one time)
 
 ### Step 1: Connect the Google Sheet
 
@@ -35,7 +45,7 @@ No other sheet is ever touched, and old rows are never changed.
 5. Tap **Set up** (or menu ⋮ → Google Sheet link), paste the Web app URL and your secret word,
    then tap **Test**. You should see "✓ Connected to …". Tap **Save**.
 
-## Using it
+### Using it
 
 - Each bank debit SMS becomes a card under **To sort**, and you get a notification.
 - **1. Which sheet?** tick 🚗 Car, 🏍 Bike or 🧾 General.
@@ -52,12 +62,12 @@ Odometer stays empty. A payment is never added twice.
 
 Only messages from the day you install are picked up. For earlier ones: menu ⋮ → **Load older messages**.
 
-### Messages that are ignored on purpose
+#### Messages that are ignored on purpose
 Credits, OTPs, "amount blocked / UPI mandate", credit-card bill generated / due, payments to CRED or
 credit-card bill payments (the card spends were already counted), refunds, failed or declined payments,
 and messages from personal phone numbers.
 
-## Building
+### Building
 
 `gradle assembleRelease` (needs the Android SDK, platform 34). On GitHub, the
 **Build APK** workflow builds it on every push to `main`; download it from the run's Artifacts.
