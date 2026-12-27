@@ -23,6 +23,7 @@ import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -57,13 +58,18 @@ public class MainActivity extends Activity {
     private static final int REQ_EXPORT = 2;
     private static final int REQ_BACKUP = 3;
 
-    private static final String TAB_SORT = "sort", TAB_SUMMARY = "summary", TAB_SKIPPED = "skipped";
-    private static final String[] TAB_IDS = {TAB_SORT, Sheets.CAR, Sheets.BIKE, Sheets.GENERAL, TAB_SUMMARY};
-    private static final String[] TAB_NAMES = {"To sort", "🚗 Car", "🏍 Bike", "🧾 General", "Summary"};
+    private static final String TAB_SORT = "sort", TAB_SUMMARY = "summary", TAB_SKIPPED = "skipped", TAB_NOTES = "notes";
+    private static final String[] TAB_IDS = {TAB_SORT, Sheets.CAR, Sheets.BIKE, Sheets.GENERAL, TAB_SUMMARY, TAB_NOTES};
+    private static final String[] TAB_NAMES = {"To sort", "🚗 Car", "🏍 Bike", "🧾 General", "Summary", "📝 Notes"};
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private Book book;
     private String tab = TAB_SORT;
+    private boolean listMode;                 // To sort: list of forms instead of one question at a time
+    private int questionOffset;               // "Later" moves on without answering
+    private final java.util.ArrayDeque<List<Entry[]>> undo = new java.util.ArrayDeque<>();   // {live, before}
+    private NoteSheet openNote;               // Notes: the sheet being edited
+    private final Runnable saveSoon = () -> book.save();
     private int summaryYear;
     private int exportYear;
 
@@ -83,6 +89,13 @@ public class MainActivity extends Activity {
         buildLayout();
         render();
         handleIntent(getIntent());
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        main.removeCallbacks(saveSoon);
+        book.save();
     }
 
     @Override
@@ -295,7 +308,7 @@ public class MainActivity extends Activity {
 
     private void writeExport(Uri uri) {
         try (OutputStream os = getContentResolver().openOutputStream(uri, "wt")) {
-            Importer.export(book.entries, exportYear).write(os);
+            Importer.export(book.entries, exportYear, book.notes).write(os);
             Toast.makeText(this, "Saved Expenses " + exportYear + ".xlsx", Toast.LENGTH_LONG).show();
         } catch (Exception e) {
             alert("Couldn't save", e.getMessage());
@@ -320,7 +333,7 @@ public class MainActivity extends Activity {
             b.setMinWidth(0);
             b.setPadding(dp(12), 0, dp(12), 0);
             final String id = TAB_IDS[i];
-            b.setOnClickListener(v -> { tab = id; render(); });
+            b.setOnClickListener(v -> { tab = id; if (TAB_NOTES.equals(id)) openNote = null; render(); });
             tabs.addView(b);
             tabButtons[i] = b;
         }
@@ -355,8 +368,9 @@ public class MainActivity extends Activity {
             tabButtons[i].setTextColor(on ? GREEN : GREY);
         }
         list.removeAllViews();
-        if (book.entries.isEmpty()) renderWelcome();
-        else if (TAB_SORT.equals(tab)) renderToSort();
+        if (TAB_NOTES.equals(tab)) renderNotes();
+        else if (book.entries.isEmpty()) renderWelcome();
+        else if (TAB_SORT.equals(tab)) { if (listMode) renderToSort(); else renderQuestions(); }
         else if (TAB_SKIPPED.equals(tab)) renderSkipped();
         else if (TAB_SUMMARY.equals(tab)) renderSummary();
         else renderSheet(tab);
@@ -366,7 +380,15 @@ public class MainActivity extends Activity {
     private void updateBottom() {
         int ready = 0;
         for (Entry e : book.with(Entry.PENDING)) if (e.complete()) ready++;
-        if (TAB_SORT.equals(tab) && ready > 0) {
+        if (TAB_NOTES.equals(tab)) {
+            if (openNote == null) {
+                bottomButton.setText("＋ New notes sheet");
+                bottomButton.setOnClickListener(v -> newNoteSheet());
+            } else {
+                bottomButton.setText("＋ Add row");
+                bottomButton.setOnClickListener(v -> { openNote.addRow(); book.save(); render(); scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN)); });
+            }
+        } else if (TAB_SORT.equals(tab) && listMode && ready > 0) {
             bottomButton.setText("Add all filled in (" + ready + ")");
             bottomButton.setOnClickListener(v -> addAllFilled());
         } else if (Sheets.isSheet(tab)) {
@@ -399,6 +421,447 @@ public class MainActivity extends Activity {
         list.addView(c);
     }
 
+
+    // ================================================================ one question at a time
+
+    private void renderQuestions() {
+        List<Entry> pending = book.with(Entry.PENDING);
+        if (pending.isEmpty()) {
+            LinearLayout c = card();
+            TextView t = text("✓ All sorted", 22, GREEN, true);
+            t.setGravity(Gravity.CENTER);
+            c.addView(t);
+            TextView sub = text("Import a new Paytm statement every few weeks. Payments already imported never come back, "
+                    + "so overlapping dates are fine.", 14, GREY, false);
+            sub.setGravity(Gravity.CENTER);
+            c.addView(pad(sub, 0, dp(6), 0, 0));
+            if (!undo.isEmpty()) {
+                Button u = button("↶ Undo last answer", false);
+                u.setOnClickListener(v -> undoLast());
+                c.addView(pad(u, 0, dp(12), 0, 0));
+            }
+            list.addView(pad(c, 0, dp(16), 0, 0));
+            addSkippedLink();
+            return;
+        }
+        int i = Math.floorMod(questionOffset, pending.size());
+        Entry e = pending.get(i);
+
+        // Progress
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(4), dp(8), dp(4), dp(4));
+        top.addView(text(pending.size() + (pending.size() == 1 ? " question left" : " questions left"), 15, GREY, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView asList = text("Show as list", 14, GREEN, false);
+        asList.setOnClickListener(v -> { listMode = true; render(); });
+        top.addView(asList);
+        list.addView(top);
+
+        LinearLayout c = card();
+        c.setPadding(dp(16), dp(16), dp(16), dp(16));
+        TextView amount = text(Fmt.money(e.amount), 30, Color.BLACK, true);
+        c.addView(amount);
+        c.addView(text(e.payee.isEmpty() ? "Payment" : e.payee, 18, Color.BLACK, true));
+        String meta = e.day + " " + Sheets.MONTHS[Math.max(0, e.month - 1)] + " " + e.year
+                + (e.time.length() >= 5 ? " · " + e.time.substring(0, 5) : "")
+                + (e.account.isEmpty() ? "" : " · " + e.account);
+        c.addView(text(meta, 13, GREY, false));
+        if (!e.tag.isEmpty()) c.addView(pad(text("Paytm tag: " + e.tag, 13, GREY, false), 0, dp(2), 0, 0));
+
+        TextView q = text(Importer.question(e), 18, Color.BLACK, true);
+        q.setPadding(0, dp(16), 0, dp(8));
+        c.addView(q);
+
+        List<Entry> same = book.samePayeePending(e);
+        CheckBox alsoOthers = new CheckBox(this);
+        if (!same.isEmpty()) {
+            StringBuilder amounts = new StringBuilder();
+            for (int k = 0; k < Math.min(3, same.size()); k++) amounts.append(k == 0 ? "" : ", ").append(Fmt.money(same.get(k).amount));
+            if (same.size() > 3) amounts.append("…");
+            alsoOthers.setText("Same answer for " + same.size() + " more from " + e.payee + " (" + amounts + ")");
+            alsoOthers.setChecked(true);
+            alsoOthers.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        }
+
+        // One-tap answers
+        for (String[] a : Importer.quickAnswers(e, book.usual(Sheets.GENERAL, 6))) {
+            Button b = answerButton(Sheets.label(a[0]) + "  ·  " + a[1], true);
+            b.setOnClickListener(v -> answer(e, a[0], a[1], alsoOthers.isChecked() && !same.isEmpty()));
+            c.addView(b);
+        }
+        Button skip = answerButton(Importer.isTransfer(e) ? "🚫  Not an expense (skip)" : "🚫  Skip, not an expense", false);
+        skip.setOnClickListener(v -> answer(e, null, null, alsoOthers.isChecked() && !same.isEmpty()));
+        c.addView(skip);
+
+        // Something else: sheet, then group, then item
+        LinearLayout more = new LinearLayout(this);
+        more.setOrientation(LinearLayout.VERTICAL);
+        more.setVisibility(View.GONE);
+        Button other = answerButton("…  Something else", false);
+        other.setOnClickListener(v -> {
+            other.setVisibility(View.GONE);
+            more.setVisibility(View.VISIBLE);
+            fillMore(more, e, null, () -> alsoOthers.isChecked() && !same.isEmpty());
+        });
+        c.addView(other);
+        c.addView(more);
+
+        // Note
+        TextView addNote = text("＋ Add a note" + (e.note.isEmpty() || e.note.equals(e.payee) ? "" : " (" + e.note + ")"), 14, GREEN, false);
+        addNote.setPadding(0, dp(12), 0, dp(4));
+        EditText note = new EditText(this);
+        note.setHint("Note, e.g. Mumbai trip");
+        note.setText(e.note);
+        note.setVisibility(View.GONE);
+        note.addTextChangedListener(watcher(t -> e.note = t.trim()));
+        addNote.setOnClickListener(v -> { addNote.setVisibility(View.GONE); note.setVisibility(View.VISIBLE); note.requestFocus(); });
+        c.addView(addNote);
+        c.addView(note);
+        if (!same.isEmpty()) c.addView(pad(alsoOthers, 0, dp(6), 0, 0));
+        list.addView(c);
+
+        // Undo / Later
+        LinearLayout nav = new LinearLayout(this);
+        nav.setPadding(0, dp(6), 0, 0);
+        Button undoB = button("↶ Undo", false);
+        undoB.setEnabled(!undo.isEmpty());
+        undoB.setAlpha(undo.isEmpty() ? 0.4f : 1f);
+        undoB.setOnClickListener(v -> undoLast());
+        Button later = button("Later ›", false);
+        later.setEnabled(pending.size() > 1);
+        later.setAlpha(pending.size() > 1 ? 1f : 0.4f);
+        later.setOnClickListener(v -> { questionOffset++; render(); });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
+        lp.setMargins(0, 0, dp(8), 0);
+        nav.addView(undoB, lp);
+        nav.addView(later, new LinearLayout.LayoutParams(0, dp(48), 1));
+        list.addView(nav);
+        addSkippedLink();
+        scroll.post(() -> scroll.scrollTo(0, 0));
+    }
+
+    private interface Flag { boolean get(); }
+
+    /** Sheet buttons, then the chosen sheet's groups and items as buttons, plus "type my own". */
+    private void fillMore(LinearLayout more, Entry e, String sheet, Flag also) {
+        more.removeAllViews();
+        more.addView(label("Which sheet?"));
+        LinearLayout sheets = new LinearLayout(this);
+        for (String id : Sheets.IDS) {
+            Button b = chip(Sheets.label(id), id.equals(sheet));
+            b.setOnClickListener(v -> fillMore(more, e, id, also));
+            sheets.addView(b, chipParams());
+        }
+        more.addView(sheets);
+        if (sheet == null) return;
+        for (Categories.Group g : Categories.groups(sheet, book.usual(sheet, 6))) {
+            more.addView(pad(text(g.name, 14, GREY, true), 0, dp(10), 0, dp(2)));
+            LinearLayout row = null;
+            for (int k = 0; k < g.items.length; k++) {
+                if (k % 3 == 0) {
+                    row = new LinearLayout(this);
+                    more.addView(row);
+                }
+                String item = g.items[k];
+                Button b = chip(item, false);
+                b.setOnClickListener(v -> answer(e, sheet, item, also.get()));
+                row.addView(b, chipParams());
+            }
+            for (int k = g.items.length % 3; k > 0 && k < 3; k++) row.addView(new View(this), chipParams());
+        }
+        more.addView(pad(text("✏️ Type my own", 14, GREY, true), 0, dp(10), 0, dp(2)));
+        LinearLayout ownRow = new LinearLayout(this);
+        EditText own = new EditText(this);
+        own.setHint("e.g. car loan, printer ink");
+        own.setSingleLine(true);
+        Button ok = button("Add", true);
+        ok.setOnClickListener(v -> {
+            String t = own.getText().toString().trim();
+            if (t.isEmpty()) return;
+            answer(e, sheet, Categories.canonical(sheet, t), also.get());
+        });
+        ownRow.addView(own, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        ownRow.addView(ok, new LinearLayout.LayoutParams(dp(80), dp(46)));
+        more.addView(ownRow);
+    }
+
+    /** Records an answer (sheet null = skip) for e, and for the same payee's other waiting payments if asked. */
+    private void answer(Entry e, String sheet, String category, boolean alsoSamePayee) {
+        List<Entry> targets = new ArrayList<>();
+        targets.add(e);
+        if (alsoSamePayee) targets.addAll(book.samePayeePending(e));
+        List<Entry[]> step = new ArrayList<>();
+        for (Entry t : targets) {
+            step.add(new Entry[]{t, t.copy()});
+            if (sheet == null) {
+                t.status = Entry.SKIPPED;
+                t.reason = "Skipped by you";
+            } else {
+                t.status = Entry.SORTED;
+                t.sheet = sheet;
+                t.category = category;
+                t.reason = "";
+                if (t != e && t.note.isEmpty()) t.note = t.payee;
+            }
+        }
+        if (sheet != null) book.remember(e);
+        book.save();
+        undo.push(step);
+        if (undo.size() > 30) undo.removeLast();
+        String msg = sheet == null ? "Skipped" : "✓ " + Sheets.label(sheet) + " · " + category;
+        if (targets.size() > 1) msg += " (" + targets.size() + " payments)";
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+        render();
+    }
+
+    private void undoLast() {
+        if (undo.isEmpty()) return;
+        for (Entry[] pair : undo.pop()) pair[0].copyFrom(pair[1]);
+        book.save();
+        questionOffset = 0;
+        Toast.makeText(this, "Undone", Toast.LENGTH_SHORT).show();
+        render();
+    }
+
+    private void addSkippedLink() {
+        int skipped = book.with(Entry.SKIPPED).size();
+        if (skipped == 0) return;
+        TextView link = text("Skipped payments (" + skipped + ") ›", 15, GREEN, false);
+        link.setPadding(dp(4), dp(14), dp(4), dp(12));
+        link.setOnClickListener(v -> { tab = TAB_SKIPPED; render(); });
+        list.addView(link);
+    }
+
+    private Button answerButton(String s, boolean primary) {
+        Button b = new Button(this);
+        b.setText(s);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        b.setPadding(dp(16), 0, dp(12), 0);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(12));
+        if (primary) {
+            bg.setColor(GREEN_SOFT);
+            bg.setStroke(dp(1), GREEN);
+            b.setTextColor(GREEN);
+            b.setTypeface(null, Typeface.BOLD);
+        } else {
+            bg.setColor(Color.WHITE);
+            bg.setStroke(dp(1), LINE);
+            b.setTextColor(Color.DKGRAY);
+        }
+        b.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
+        lp.setMargins(0, dp(5), 0, dp(5));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private Button chip(String s, boolean on) {
+        Button b = new Button(this);
+        b.setText(s);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setPadding(dp(4), dp(10), dp(4), dp(10));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(10));
+        bg.setColor(on ? GREEN_SOFT : Color.WHITE);
+        bg.setStroke(dp(on ? 2 : 1), on ? GREEN : LINE);
+        b.setBackground(bg);
+        b.setTextColor(on ? GREEN : Color.BLACK);
+        return b;
+    }
+
+    private LinearLayout.LayoutParams chipParams() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+        return lp;
+    }
+
+    // ================================================================ notes
+
+    private void renderNotes() {
+        if (openNote != null && !book.notes.contains(openNote)) openNote = null;
+        if (openNote != null) { renderGrid(openNote); return; }
+        list.addView(pad(text("Your own sheets for personal notes. Type anything; nothing is calculated. "
+                + "They're included in Back up and in Export to Excel.", 14, GREY, false), dp(4), dp(8), dp(4), dp(6)));
+        if (book.notes.isEmpty()) {
+            TextView t = text("No notes sheets yet.\nTap “＋ New notes sheet” below.", 15, GREY, false);
+            t.setGravity(Gravity.CENTER);
+            list.addView(pad(t, dp(16), dp(30), dp(16), dp(16)));
+        }
+        for (NoteSheet n : book.notes) {
+            LinearLayout c = card();
+            c.addView(text("📝 " + n.name, 17, Color.BLACK, true));
+            int used = n.usedRows();
+            c.addView(text(used == 0 ? "Empty" : used + " row" + (used == 1 ? "" : "s") + " · " + n.cols + " columns", 13, GREY, false));
+            c.setOnClickListener(v -> { openNote = n; render(); });
+            c.setOnLongClickListener(v -> { noteMenu(n); return true; });
+            list.addView(c);
+        }
+    }
+
+    private void newNoteSheet() {
+        EditText name = new EditText(this);
+        name.setHint("e.g. Shopping list, Car service log");
+        name.setSingleLine(true);
+        name.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        LinearLayout box = new LinearLayout(this);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        box.addView(name, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        new AlertDialog.Builder(this).setTitle("New notes sheet").setView(box)
+                .setPositiveButton("Create", (d, w) -> {
+                    String n = name.getText().toString().trim();
+                    NoteSheet s = NoteSheet.create(n.isEmpty() ? "Notes " + (book.notes.size() + 1) : n);
+                    book.notes.add(s);
+                    book.save();
+                    openNote = s;
+                    render();
+                })
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void noteMenu(NoteSheet n) {
+        new AlertDialog.Builder(this).setTitle(n.name)
+                .setItems(new String[]{"Rename", "Delete sheet"}, (d, w) -> {
+                    if (w == 0) {
+                        EditText name = new EditText(this);
+                        name.setText(n.name);
+                        name.setSingleLine(true);
+                        LinearLayout box = new LinearLayout(this);
+                        box.setPadding(dp(20), dp(8), dp(20), 0);
+                        box.addView(name, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                        new AlertDialog.Builder(this).setTitle("Rename").setView(box)
+                                .setPositiveButton("Save", (d2, w2) -> {
+                                    String t = name.getText().toString().trim();
+                                    if (!t.isEmpty()) n.name = t;
+                                    book.save();
+                                    render();
+                                }).setNegativeButton("Cancel", null).show();
+                    } else {
+                        new AlertDialog.Builder(this).setMessage("Delete “" + n.name + "” and everything in it?")
+                                .setPositiveButton("Delete", (d2, w2) -> {
+                                    book.notes.remove(n);
+                                    if (openNote == n) openNote = null;
+                                    book.save();
+                                    render();
+                                }).setNegativeButton("Cancel", null).show();
+                    }
+                }).show();
+    }
+
+    /** Excel-like grid: column letters, row numbers, a text box per cell. Row 1 is bold, for headings. */
+    private void renderGrid(NoteSheet n) {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(2), dp(6), dp(2), dp(6));
+        TextView back = text("‹ All notes", 15, GREEN, false);
+        back.setPadding(dp(4), dp(8), dp(12), dp(8));
+        back.setOnClickListener(v -> { book.save(); openNote = null; render(); });
+        bar.addView(back);
+        TextView title = text(n.name, 17, Color.BLACK, true);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        Button addCol = button("＋ Column", false);
+        addCol.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        addCol.setOnClickListener(v -> { n.addColumn(); book.save(); render(); });
+        bar.addView(addCol, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
+        TextView menu = text("  ⋮  ", 22, Color.DKGRAY, true);
+        menu.setOnClickListener(v -> noteMenu(n));
+        bar.addView(menu);
+        list.addView(bar);
+        list.addView(pad(text("Tap a cell to type. Long-press a row number or column letter to insert or delete.", 12, GREY, false),
+                dp(4), 0, dp(4), dp(6)));
+
+        int cellW = dp(130), headW = dp(40);
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        grid.setBackgroundColor(LINE);
+        grid.setPadding(dp(1), dp(1), dp(1), dp(1));
+
+        LinearLayout head = new LinearLayout(this);
+        head.addView(headerCell("", headW));
+        for (int c = 0; c < n.cols; c++) {
+            final int col = c;
+            TextView h = headerCell(XlsxWriter.col(c), cellW);
+            h.setOnLongClickListener(v -> { columnMenu(n, col); return true; });
+            head.addView(h);
+        }
+        grid.addView(head);
+
+        for (int r = 0; r < n.rows.size(); r++) {
+            final int row = r;
+            LinearLayout line = new LinearLayout(this);
+            TextView num = headerCell(String.valueOf(r + 1), headW);
+            num.setOnLongClickListener(v -> { rowMenu(n, row); return true; });
+            line.addView(num);
+            for (int c = 0; c < n.cols; c++) {
+                final int col = c;
+                EditText cell = new EditText(this);
+                cell.setText(n.get(r, c));
+                cell.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                cell.setTextColor(Color.BLACK);
+                cell.setBackgroundColor(Color.WHITE);
+                cell.setPadding(dp(6), dp(8), dp(6), dp(8));
+                cell.setMinHeight(dp(44));
+                cell.setMaxLines(4);
+                cell.setGravity(Gravity.TOP | Gravity.START);
+                cell.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+                if (r == 0) cell.setTypeface(null, Typeface.BOLD);
+                cell.addTextChangedListener(watcher(t -> {
+                    n.set(row, col, t);
+                    main.removeCallbacks(saveSoon);
+                    main.postDelayed(saveSoon, 800);
+                }));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(cellW, ViewGroup.LayoutParams.MATCH_PARENT);
+                lp.setMargins(dp(1), dp(1), 0, 0);
+                line.addView(cell, lp);
+            }
+            grid.addView(line);
+        }
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.addView(grid);
+        list.addView(hs);
+    }
+
+    private TextView headerCell(String s, int width) {
+        TextView t = text(s, 13, GREY, true);
+        t.setGravity(Gravity.CENTER);
+        t.setBackgroundColor(Color.parseColor("#F3F4F6"));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(width, ViewGroup.LayoutParams.MATCH_PARENT);
+        lp.setMargins(dp(1), dp(1), 0, 0);
+        t.setLayoutParams(lp);
+        t.setMinHeight(dp(32));
+        return t;
+    }
+
+    private void rowMenu(NoteSheet n, int row) {
+        new AlertDialog.Builder(this).setTitle("Row " + (row + 1))
+                .setItems(new String[]{"Insert row above", "Insert row below", "Delete row"}, (d, w) -> {
+                    if (w == 0) n.insertRow(row);
+                    else if (w == 1) n.insertRow(row + 1);
+                    else n.deleteRow(row);
+                    book.save();
+                    render();
+                }).show();
+    }
+
+    private void columnMenu(NoteSheet n, int col) {
+        new AlertDialog.Builder(this).setTitle("Column " + XlsxWriter.col(col))
+                .setItems(new String[]{"Insert column left", "Insert column right", "Delete column"}, (d, w) -> {
+                    if (w == 0) n.insertColumn(col);
+                    else if (w == 1) n.insertColumn(col + 1);
+                    else n.deleteColumn(col);
+                    book.save();
+                    render();
+                }).show();
+    }
+
     private void renderToSort() {
         List<Entry> pending = book.with(Entry.PENDING);
         if (pending.isEmpty()) {
@@ -409,6 +872,10 @@ public class MainActivity extends Activity {
         } else {
             list.addView(pad(text(pending.size() + " payment" + (pending.size() == 1 ? "" : "s")
                     + " need your answer. Everything else was sorted automatically.", 14, GREY, false), dp(4), dp(6), dp(4), dp(2)));
+            TextView qa = text("Answer one at a time ›", 15, GREEN, true);
+            qa.setPadding(dp(4), dp(6), dp(4), dp(6));
+            qa.setOnClickListener(v -> { listMode = false; render(); });
+            list.addView(qa);
         }
         for (Entry e : pending) list.addView(sortCard(e));
         int skipped = book.with(Entry.SKIPPED).size();
@@ -639,7 +1106,7 @@ public class MainActivity extends Activity {
             String s = (String) rb.getTag();
             if (!s.equals(e.sheet)) {
                 e.sheet = s;
-                if (!Arrays.asList(Sheets.categories(s)).contains(e.category)) e.category = Importer.defaultCategory(s, e);
+                if (!book.allCategories(s).contains(e.category)) e.category = Importer.defaultCategory(s, e);
             }
             fillStep2(step2, e, onChange);
             onChange.run();
@@ -653,7 +1120,8 @@ public class MainActivity extends Activity {
         step2.addView(label("2. What for?"));
         List<String> items = new ArrayList<>();
         items.add("— choose —");
-        items.addAll(Arrays.asList(Sheets.categories(e.sheet)));
+        for (String c : book.usual(e.sheet, 6)) items.add(c);                     // most used first
+        for (String c : book.allCategories(e.sheet)) if (!items.contains(c)) items.add(c);
         items.add("✏️ Type my own…");
         Spinner sp = new Spinner(this);
         ArrayAdapter<String> ad = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, items);

@@ -20,6 +20,7 @@ import java.util.TreeSet;
 public final class Book {
     public final List<Entry> entries = new ArrayList<>();
     public final Map<String, String> payees = new HashMap<>();   // payee -> "sheet|category"
+    public final List<NoteSheet> notes = new ArrayList<>();
     private final File file;
 
     private Book(File file) {
@@ -41,6 +42,7 @@ public final class Book {
                     b.payees.put(k, p.optString(k));
                 }
             }
+            readNotes(o, b.notes);
         } catch (Exception e) {
             // Keep a copy of the unreadable file rather than lose it.
             b.file.renameTo(new File(b.file.getPath() + ".broken-" + System.currentTimeMillis()));
@@ -54,7 +56,19 @@ public final class Book {
         for (Entry e : entries) arr.put(e.toJson());
         JSONObject p = new JSONObject();
         for (Map.Entry<String, String> m : payees.entrySet()) p.put(m.getKey(), m.getValue());
-        return new JSONObject().put("app", "Expense Book").put("version", 1).put("entries", arr).put("payees", p).toString();
+        JSONArray n = new JSONArray();
+        for (NoteSheet s : notes) n.put(s.toJson());
+        return new JSONObject().put("app", "Expense Book").put("version", 2).put("entries", arr).put("payees", p)
+                .put("notes", n).toString();
+    }
+
+    private static void readNotes(JSONObject o, List<NoteSheet> into) {
+        JSONArray n = o.optJSONArray("notes");
+        if (n == null) return;
+        for (int i = 0; i < n.length(); i++) {
+            JSONObject s = n.optJSONObject(i);
+            if (s != null) into.add(NoteSheet.fromJson(s));
+        }
     }
 
     /** True if the text is an Expense Book backup. */
@@ -80,6 +94,8 @@ public final class Book {
                 payees.put(k, p.optString(k));
             }
         }
+        notes.clear();
+        readNotes(o, notes);
         save();
     }
 
@@ -114,6 +130,60 @@ public final class Book {
         TreeSet<Integer> y = new TreeSet<>();
         for (Entry e : entries) if (Entry.SORTED.equals(e.status) && e.year > 0) y.add(e.year);
         return y;
+    }
+
+    /**
+     * Categories used on a sheet, most used first. Spellings that differ only in letter case count as one,
+     * shown as in the standard list, else as most often typed.
+     */
+    public List<String> usedCategories(String sheet) {
+        Map<String, Integer> count = new HashMap<>();
+        Map<String, Map<String, Integer>> spellings = new HashMap<>();
+        for (Entry e : entries) {
+            if (!Entry.SORTED.equals(e.status) || !sheet.equals(e.sheet) || e.category.trim().isEmpty()) continue;
+            String c = e.category.trim();
+            String key = c.toLowerCase(java.util.Locale.ROOT);
+            count.merge(key, 1, Integer::sum);
+            spellings.computeIfAbsent(key, k -> new HashMap<>()).merge(c, 1, Integer::sum);
+        }
+        List<String> keys = new ArrayList<>(count.keySet());
+        keys.sort((a, b) -> count.get(b) - count.get(a) != 0 ? count.get(b) - count.get(a) : a.compareTo(b));
+        List<String> out = new ArrayList<>();
+        for (String k : keys) {
+            String std = Categories.canonical(sheet, k);
+            if (!std.equalsIgnoreCase(k) || Categories.flat(sheet).contains(std)) { out.add(std); continue; }
+            String best = null;
+            int n = -1;
+            for (Map.Entry<String, Integer> s : spellings.get(k).entrySet()) if (s.getValue() > n) { best = s.getKey(); n = s.getValue(); }
+            out.add(best);
+        }
+        return out;
+    }
+
+    /** The most used categories of a sheet, at most {@code n}. */
+    public List<String> usual(String sheet, int n) {
+        List<String> all = usedCategories(sheet);
+        return all.size() > n ? new ArrayList<>(all.subList(0, n)) : all;
+    }
+
+    /** Standard categories followed by this person's own others, for dropdowns. */
+    public List<String> allCategories(String sheet) {
+        List<String> out = new ArrayList<>(Categories.flat(sheet));
+        java.util.Set<String> lower = new java.util.HashSet<>();
+        for (String c : out) lower.add(c.toLowerCase(java.util.Locale.ROOT));
+        for (String c : usedCategories(sheet)) if (lower.add(c.toLowerCase(java.util.Locale.ROOT))) out.add(c);
+        return out;
+    }
+
+    /** Pending payments from the same payee, except {@code e}. */
+    public List<Entry> samePayeePending(Entry e) {
+        List<Entry> out = new ArrayList<>();
+        if (e.payee.isEmpty()) return out;
+        String key = Importer.payeeKey(e.payee);
+        for (Entry o : entries) {
+            if (o != e && Entry.PENDING.equals(o.status) && key.equals(Importer.payeeKey(o.payee))) out.add(o);
+        }
+        return out;
     }
 
     public boolean hasWorkbookRows() {

@@ -37,20 +37,90 @@ public final class Importer {
         if (t.contains("recharge")) return new String[]{Sheets.GENERAL, "recharge", null};
         if (t.contains("rent")) return new String[]{Sheets.GENERAL, "Rent", null};
         if (t.contains("electric")) return new String[]{Sheets.GENERAL, "light bill", null};
+        if (t.contains("entertain") || t.contains("movie")) return new String[]{Sheets.GENERAL, "movie", null};
+        if (t.contains("subscription")) return new String[]{Sheets.GENERAL, "subscription", null};
+        if (t.contains("education")) return new String[]{Sheets.GENERAL, "education", null};
+        if (t.contains("personal care") || t.contains("grooming")) return new String[]{Sheets.GENERAL, "personal care", null};
+        if (t.contains("gift")) return new String[]{Sheets.GENERAL, "gifts", null};
+        if (t.contains("donation") || t.contains("charity")) return new String[]{Sheets.GENERAL, "donation & pooja", null};
+        if (t.contains("insurance")) return new String[]{Sheets.GENERAL, "insurance", null};
+        if (t.contains("invest")) return new String[]{Sheets.GENERAL, "investment", null};
+        if (t.contains("emi") || t.contains("loan")) return new String[]{null, null, "Loan or EMI: which one?"};
         if (t.contains("money transfer")) return new String[]{null, null, "Money sent to a person: an expense or skip?"};
-        if (t.contains("misc")) return new String[]{null, null, "Paytm calls this Miscellaneous"};
-        if (t.isEmpty()) return new String[]{null, null, "No Paytm tag"};
-        return new String[]{null, null, "Paytm tag: " + tag};
+        if (t.contains("misc")) return new String[]{null, null, "What was this for?"};
+        if (t.contains("bill")) return new String[]{null, null, "Which bill?"};
+        if (t.isEmpty()) return new String[]{null, null, "What was this for?"};
+        return new String[]{null, null, "Paytm calls this " + tag + ". What was it for?"};
+    }
+
+    public static boolean isFuel(Entry e) {
+        return e.tag.toLowerCase(Locale.ROOT).contains("fuel") || Categories.looksLikeFuel(e.payee);
+    }
+
+    public static boolean isTransfer(Entry e) {
+        return e.tag.toLowerCase(Locale.ROOT).contains("money transfer");
     }
 
     /** Category to pre-select when the user ticks a sheet by hand. */
     public static String defaultCategory(String sheet, Entry e) {
-        boolean fuel = e.tag.toLowerCase(Locale.ROOT).contains("fuel");
+        boolean fuel = isFuel(e);
         if (fuel && Sheets.CAR.equals(sheet)) return "CNG";
         if (fuel && Sheets.BIKE.equals(sheet)) return "Petrol";
-        String[] r = ruleForTag(e.tag);
-        if (Sheets.GENERAL.equals(sheet) && r[1] != null) return r[1];
+        if (Sheets.GENERAL.equals(sheet)) {
+            String[] r = ruleForTag(e.tag);
+            if (r[1] != null) return r[1];
+            String hint = Categories.hintFor(e.payee);
+            if (hint != null) return hint;
+        }
         return "";
+    }
+
+    /** The question shown for a payment that needs an answer. */
+    public static String question(Entry e) {
+        String who = e.payee.isEmpty() ? "this payment" : e.payee;
+        if (isFuel(e)) return "Fuel at " + who + ". Car or bike?";
+        if (isTransfer(e)) return "Money sent to " + who + ". Was it an expense?";
+        String hint = Categories.hintFor(e.payee);
+        if (hint != null) return "Paid to " + who + ". Was it " + hint + "?";
+        return "Paid to " + who + ". What was it for?";
+    }
+
+    public static List<String[]> quickAnswers(Entry e) {
+        return quickAnswers(e, new ArrayList<>());
+    }
+
+    /** Up to four one-tap answers, best first: {sheet, category}. {@code usual}: the General categories used most. */
+    public static List<String[]> quickAnswers(Entry e, List<String> usual) {
+        List<String[]> out = new ArrayList<>();
+        if (Sheets.isSheet(e.sheet) && !e.category.isEmpty()) add(out, e.sheet, e.category);   // filled in earlier
+        if (isFuel(e)) {
+            add(out, Sheets.CAR, "CNG");
+            add(out, Sheets.CAR, "Petrol");
+            add(out, Sheets.BIKE, "Petrol");
+            return trim(out);
+        }
+        String hint = Categories.hintFor(e.payee);
+        if (hint != null) add(out, Sheets.GENERAL, hint);
+        if (isTransfer(e)) {
+            add(out, Sheets.GENERAL, "family");
+            add(out, Sheets.GENERAL, "other");
+            return trim(out);
+        }
+        for (String u : usual) {
+            if (out.size() >= 4) break;
+            if (!u.equalsIgnoreCase("other")) add(out, Sheets.GENERAL, u);
+        }
+        for (String d : new String[]{"food", "snacks & tea", "Grocery", "shopping"}) add(out, Sheets.GENERAL, d);
+        return trim(out);
+    }
+
+    private static void add(List<String[]> out, String sheet, String cat) {
+        for (String[] a : out) if (a[0].equals(sheet) && a[1].equalsIgnoreCase(cat)) return;
+        out.add(new String[]{sheet, cat});
+    }
+
+    private static List<String[]> trim(List<String[]> l) {
+        return l.size() > 4 ? new ArrayList<>(l.subList(0, 4)) : l;
     }
 
     // ================================================================ Paytm statement
@@ -271,6 +341,11 @@ public final class Importer {
 
     /** Builds the workbook in the user's format for one year. */
     public static XlsxWriter export(List<Entry> entries, int year) {
+        return export(entries, year, new ArrayList<>());
+    }
+
+    /** Same, with the user's note sheets added as extra tabs after Total Expense. */
+    public static XlsxWriter export(List<Entry> entries, int year, List<NoteSheet> notes) {
         List<Entry> list = new ArrayList<>();
         for (Entry e : entries) if (Entry.SORTED.equals(e.status) && e.year == year && e.complete()) list.add(e);
         list.sort((a, b) -> Long.compare(a.dateKey(), b.dateKey()));
@@ -298,7 +373,37 @@ public final class Importer {
                             + ", BikeTracker!C:C) + SUMIF(Expenses!B:B, A" + r + ", Expenses!C:C)"));
         }
         total.row("Total", new XlsxWriter.Formula("SUM(B2:B13)"));
+
+        Set<String> used = new HashSet<>(java.util.Arrays.asList("cartracker", "biketracker", "expenses", "total expense"));
+        for (NoteSheet n : notes) {
+            String name = sheetName(n.name, used);
+            double[] widths = new double[n.cols];
+            java.util.Arrays.fill(widths, 18);
+            XlsxWriter.Sheet out = x.sheet(name, widths);
+            int rows = n.usedRows();
+            if (rows == 0) out.row("");
+            for (int r = 0; r < rows; r++) {
+                Object[] cells = new Object[n.cols];
+                for (int c = 0; c < n.cols; c++) {
+                    String v = n.get(r, c);
+                    double d = v.matches("-?[0-9]+(\\.[0-9]+)?") ? number(v) : Double.NaN;
+                    cells[c] = v.isEmpty() ? null : (Double.isNaN(d) ? v : (Object) d);
+                }
+                out.row(cells);
+            }
+        }
         return x;
+    }
+
+    /** Excel tab names: at most 31 characters, none of : \\ / ? * [ ], and no repeats. */
+    static String sheetName(String want, Set<String> used) {
+        String base = want.replaceAll("[:\\\\/?*\\[\\]]", " ").trim();
+        if (base.isEmpty()) base = "Notes";
+        if (base.length() > 28) base = base.substring(0, 28).trim();
+        String name = base;
+        for (int i = 2; used.contains(name.toLowerCase(Locale.ROOT)); i++) name = base + " " + i;
+        used.add(name.toLowerCase(Locale.ROOT));
+        return name;
     }
 
     // ================================================================ helpers

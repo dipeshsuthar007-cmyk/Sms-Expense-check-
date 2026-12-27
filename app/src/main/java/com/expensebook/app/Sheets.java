@@ -26,7 +26,7 @@ public final class Sheets {
     }
 
     public static String[] categories(String sheet) {
-        return GENERAL.equals(sheet) ? GENERAL_TAGS : VEHICLE;
+        return Categories.flat(sheet).toArray(new String[0]);
     }
 
     public static String label(String sheet) {

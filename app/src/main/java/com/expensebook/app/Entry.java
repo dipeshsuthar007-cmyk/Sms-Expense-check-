@@ -58,6 +58,19 @@ public final class Entry {
         return e;
     }
 
+    /** Copies every field from {@code o} (used by Undo). */
+    public void copyFrom(Entry o) {
+        id = o.id; status = o.status; sheet = o.sheet; year = o.year; month = o.month; day = o.day;
+        time = o.time; amount = o.amount; category = o.category; note = o.note; payee = o.payee;
+        tag = o.tag; account = o.account; source = o.source; reason = o.reason;
+    }
+
+    public Entry copy() {
+        Entry e = new Entry();
+        e.copyFrom(this);
+        return e;
+    }
+
     public boolean complete() {
         return Sheets.isSheet(sheet) && !category.trim().isEmpty() && amount > 0 && month >= 1 && month <= 12;
     }

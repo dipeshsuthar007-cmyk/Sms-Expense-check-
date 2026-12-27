@@ -30,12 +30,20 @@ Android asks to allow installing from your browser the first time. If you instal
 
 1. Download a new Paytm statement and share it to Expense Book. Overlapping dates are fine:
    a payment is never imported twice.
-2. Open **To sort** and answer the few questions: tick 🚗 Car, 🏍 Bike or 🧾 General, pick what it was for, and tap **Add**,
-   or **Skip** it. Your answer is remembered for that payee.
+2. Open **To sort**. It asks one question at a time, e.g. *"Fuel at Kripa Petroleum. Car or bike?"*,
+   with one-tap answers (🚗 Car · CNG, 🏍 Bike · Petrol…), **Skip**, or **Something else** for every category.
+   One answer can cover all payments to the same payee. **↶ Undo** fixes a wrong tap, **Later** comes back to it.
+   Your answer is remembered for that payee, and your most used categories show first (⭐ Your usual).
 3. Payments already typed into your workbook by hand (same day and amount) are skipped automatically.
    See ⋮ → **Skipped payments** to put one back.
 
 Tap any expense in Car, Bike or General to edit or delete it. **＋ Add expense by hand** covers cash.
+
+## 📝 Notes
+
+Your own sheets for personal notes, in a grid like Excel (A, B, C… and row numbers). Tap a cell to type,
+**＋ Add row** / **＋ Column**, and long-press a row number or column letter to insert or delete.
+Nothing is calculated. Notes are included in the backup and as extra tabs in Export to Excel.
 
 ## Export and backup
 
