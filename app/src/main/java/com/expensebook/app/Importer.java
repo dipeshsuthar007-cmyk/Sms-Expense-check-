@@ -263,6 +263,17 @@ public final class Importer {
                 }
             }
 
+            String[] shop = Merchants.lookup(p.payee);
+            if (shop != null) {
+                p.sheet = shop[0];
+                p.category = shop[1];
+                p.status = Entry.SORTED;
+                p.reason = "Known shop: " + shop[2];
+                entries.add(p);
+                res.added++;
+                continue;
+            }
+
             String[] rule = ruleForTag(p.tag);
             if (rule[0] != null) {
                 p.sheet = rule[0];
@@ -281,6 +292,116 @@ public final class Importer {
     }
 
     // ================================================================ old workbook
+
+    public static final class MergeResult {
+        public int inFile, added, alreadyIn, resolved;
+        public String message() {
+            StringBuilder b = new StringBuilder();
+            b.append(inFile).append(" rows in the file\n");
+            b.append("✓ ").append(added).append(added == 1 ? " new row added\n" : " new rows added\n");
+            if (alreadyIn > 0) b.append("⏭ ").append(alreadyIn).append(" already in the app, skipped\n");
+            if (resolved > 0) b.append("✓ ").append(resolved).append(" waiting Paytm payments were found in the file and set aside\n");
+            return b.toString().trim();
+        }
+    }
+
+    /**
+     * Brings in rows from the user's workbook, or an Excel file exported by this app, without doubling up.
+     * A row whose sheet, date and amount match an entry already in the app is skipped, one row for one
+     * entry, so two real ₹20 payments on the same day are both kept. Entries the app has are kept as they
+     * are, with any edits. Nothing is ever removed: importing only adds what is new.
+     * A waiting Paytm payment matching a row is set aside as done.
+     */
+    public static MergeResult mergeWorkbook(List<Entry> rows, List<Entry> entries) {
+        MergeResult r = new MergeResult();
+        r.inFile = rows.size();
+        Set<Entry> used = new HashSet<>();
+        List<Entry> toAdd = new ArrayList<>();
+        for (Entry row : rows) {
+            Entry same = null;
+            for (Entry e : entries) {
+                if (Entry.SORTED.equals(e.status) && !used.contains(e) && row.sheet.equals(e.sheet) && sameDay(e, row)) { same = e; break; }
+            }
+            if (same != null) {
+                used.add(same);
+                r.alreadyIn++;
+                continue;
+            }
+            for (Entry e : entries) {
+                if (Entry.PENDING.equals(e.status) && !used.contains(e) && sameDay(e, row)) {
+                    used.add(e);
+                    e.status = Entry.SKIPPED;
+                    e.sheet = row.sheet;
+                    e.category = row.category;
+                    e.reason = "Already in your workbook: " + row.sheet + " (" + row.category + ")";
+                    r.resolved++;
+                    break;
+                }
+            }
+            toAdd.add(row);
+        }
+        // New rows get ids that can't clash with rows kept from an earlier import
+        long stamp = System.currentTimeMillis();
+        for (Entry e : toAdd) e.id = e.id + "-" + stamp;
+        entries.addAll(toAdd);
+        r.added = toAdd.size();
+        return r;
+    }
+
+    private static boolean sameDay(Entry a, Entry b) {
+        return a.year == b.year && a.month == b.month && a.day == b.day && Math.abs(a.amount - b.amount) < 0.01;
+    }
+
+    /** First sheets of any Excel file as notes sheets (empty sheets are left out). */
+    public static List<NoteSheet> asNotes(Map<String, List<List<String>>> book) {
+        List<NoteSheet> out = new ArrayList<>();
+        for (Map.Entry<String, List<List<String>>> s : book.entrySet()) {
+            List<List<String>> rows = s.getValue();
+            int cols = 0, used = 0;
+            for (int r = 0; r < rows.size(); r++) {
+                List<String> row = rows.get(r);
+                for (int c = 0; c < row.size(); c++) {
+                    if (!row.get(c).trim().isEmpty()) { cols = Math.max(cols, c + 1); used = r + 1; }
+                }
+            }
+            if (used == 0) continue;
+            NoteSheet n = NoteSheet.create(s.getKey());
+            n.rows.clear();
+            n.cols = Math.max(cols, 2);
+            for (int r = 0; r < Math.min(used, 2000); r++) {
+                List<String> row = new ArrayList<>();
+                for (int c = 0; c < n.cols; c++) row.add(XlsxReader.cleanNumber(cell(rows.get(r), c)));
+                n.rows.add(row);
+            }
+            for (int r = used; r < used + 5; r++) n.addRow();
+            n.id = "n-" + System.nanoTime();
+            out.add(n);
+        }
+        return out;
+    }
+
+    /** One notes sheet as its own Excel file. */
+    public static XlsxWriter exportNote(NoteSheet n) {
+        XlsxWriter x = new XlsxWriter();
+        addNoteSheet(x, n, sheetName(n.name, new HashSet<>()));
+        return x;
+    }
+
+    private static void addNoteSheet(XlsxWriter x, NoteSheet n, String name) {
+        double[] widths = new double[n.cols];
+        java.util.Arrays.fill(widths, 18);
+        XlsxWriter.Sheet out = x.sheet(name, widths);
+        int rows = n.usedRows();
+        if (rows == 0) out.row("");
+        for (int r = 0; r < rows; r++) {
+            Object[] cells = new Object[n.cols];
+            for (int c = 0; c < n.cols; c++) {
+                String v = n.get(r, c);
+                cells[c] = v.isEmpty() ? null : v.matches("-?[0-9]{1,12}(\\.[0-9]+)?") ? (Object) number(v) : v;
+            }
+            out.row(cells);
+        }
+    }
 
     /** True if the file looks like the user's own workbook (has the CarTracker / Expenses sheets). */
     public static boolean isWorkbook(Map<String, List<List<String>>> book) {
@@ -375,23 +496,7 @@ public final class Importer {
         total.row("Total", new XlsxWriter.Formula("SUM(B2:B13)"));
 
         Set<String> used = new HashSet<>(java.util.Arrays.asList("cartracker", "biketracker", "expenses", "total expense"));
-        for (NoteSheet n : notes) {
-            String name = sheetName(n.name, used);
-            double[] widths = new double[n.cols];
-            java.util.Arrays.fill(widths, 18);
-            XlsxWriter.Sheet out = x.sheet(name, widths);
-            int rows = n.usedRows();
-            if (rows == 0) out.row("");
-            for (int r = 0; r < rows; r++) {
-                Object[] cells = new Object[n.cols];
-                for (int c = 0; c < n.cols; c++) {
-                    String v = n.get(r, c);
-                    double d = v.matches("-?[0-9]+(\\.[0-9]+)?") ? number(v) : Double.NaN;
-                    cells[c] = v.isEmpty() ? null : (Double.isNaN(d) ? v : (Object) d);
-                }
-                out.row(cells);
-            }
-        }
+        for (NoteSheet n : notes) addNoteSheet(x, n, sheetName(n.name, used));
         return x;
     }
 

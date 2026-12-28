@@ -186,17 +186,6 @@ public final class Book {
         return out;
     }
 
-    public boolean hasWorkbookRows() {
-        for (Entry e : entries) if ("workbook".equals(e.source)) return true;
-        return false;
-    }
-
-    /** Replaces rows from an earlier workbook import with these. */
-    public void replaceWorkbookRows(List<Entry> rows) {
-        entries.removeIf(e -> "workbook".equals(e.source));
-        entries.addAll(rows);
-    }
-
     public void remember(Entry e) {
         if (e.payee.isEmpty()) return;
         // Only real answers are remembered; a skip (like a ₹5 test payment) must not hide future payments.

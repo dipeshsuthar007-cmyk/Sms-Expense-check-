@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.provider.OpenableColumns;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -57,8 +60,10 @@ public class MainActivity extends Activity {
     private static final int REQ_OPEN = 1;
     private static final int REQ_EXPORT = 2;
     private static final int REQ_BACKUP = 3;
+    private static final int REQ_NOTE_EXPORT = 4;
 
-    private static final String TAB_SORT = "sort", TAB_SUMMARY = "summary", TAB_SKIPPED = "skipped", TAB_NOTES = "notes";
+    private static final String TAB_SORT = "sort", TAB_SUMMARY = "summary", TAB_SKIPPED = "skipped", TAB_NOTES = "notes",
+            TAB_HELP = "help";
     private static final String[] TAB_IDS = {TAB_SORT, Sheets.CAR, Sheets.BIKE, Sheets.GENERAL, TAB_SUMMARY, TAB_NOTES};
     private static final String[] TAB_NAMES = {"To sort", "🚗 Car", "🏍 Bike", "🧾 General", "Summary", "📝 Notes"};
 
@@ -71,6 +76,11 @@ public class MainActivity extends Activity {
     private NoteSheet openNote;               // Notes: the sheet being edited
     private final Runnable saveSoon = () -> book.save();
     private int summaryYear;
+    private SharedPreferences prefs;
+    private String lastFileName = "";         // name of the file being imported, to guess its year
+    private boolean importAsNotes;            // Notes → "Open an Excel file": any file becomes notes
+    private NoteSheet noteToExport;
+    private String sheetFilter = "";
     private int exportYear;
 
     private LinearLayout list;
@@ -84,6 +94,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         book = Book.load(this);
+        prefs = getSharedPreferences("ui", MODE_PRIVATE);
         summaryYear = Calendar.getInstance().get(Calendar.YEAR);
         if (book.with(Entry.PENDING).isEmpty() && !book.entries.isEmpty()) tab = Sheets.GENERAL;
         buildLayout();
@@ -121,24 +132,25 @@ public class MainActivity extends Activity {
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
         menu.add(0, 1, 0, "Import Paytm statement");
+        menu.add(0, 4, 0, "Import Excel (my workbook or an export)");
         menu.add(0, 2, 0, "Add expense by hand");
         menu.add(0, 3, 0, "Export to Excel");
-        menu.add(0, 4, 0, "Import my old expense workbook");
         menu.add(0, 5, 0, "Skipped payments");
         menu.add(0, 6, 0, "Back up my data");
         menu.add(0, 7, 0, "Restore from backup");
+        menu.add(0, 8, 0, "Help & tips");
         return true;
     }
 
     @Override
     public boolean onOptionsItemSelected(MenuItem item) {
         switch (item.getItemId()) {
-            case 1: case 4: pickFile(); return true;
+            case 1: case 4: case 7: pickFile(); return true;
             case 2: editDialog(null); return true;
             case 3: chooseExportYear(); return true;
             case 5: tab = TAB_SKIPPED; render(); return true;
             case 6: startBackup(); return true;
-            case 7: pickFile(); return true;
+            case 8: tab = TAB_HELP; render(); return true;
         }
         return super.onOptionsItemSelected(item);
     }
@@ -146,6 +158,11 @@ public class MainActivity extends Activity {
     // ================================================================ files
 
     private void pickFile() {
+        importAsNotes = false;
+        openPicker();
+    }
+
+    private void openPicker() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
@@ -163,10 +180,12 @@ public class MainActivity extends Activity {
         if (requestCode == REQ_OPEN) importFile(data.getData());
         else if (requestCode == REQ_EXPORT) writeExport(data.getData());
         else if (requestCode == REQ_BACKUP) writeBackup(data.getData());
+        else if (requestCode == REQ_NOTE_EXPORT) writeNoteExport(data.getData());
     }
 
     private void importFile(Uri uri) {
         Toast.makeText(this, "Reading file…", Toast.LENGTH_SHORT).show();
+        lastFileName = fileName(uri);
         new Thread(() -> {
             Map<String, List<List<String>>> sheets;
             String error = null;
@@ -191,7 +210,21 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private String fileName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) return c.getString(0);
+        } catch (Exception ignored) {
+        }
+        String p = uri.getLastPathSegment();
+        return p == null ? "" : p;
+    }
+
     private void handleSheets(Map<String, List<List<String>>> sheets) {
+        if (importAsNotes) {
+            importAsNotes = false;
+            openAsNotes(sheets);
+            return;
+        }
         List<Entry> payments = Importer.parsePaytm(sheets);
         if (payments != null) {
             Importer.Result r = Importer.addPaytm(payments, book.entries, book.payees);
@@ -205,9 +238,14 @@ public class MainActivity extends Activity {
             confirmWorkbook(sheets);
             return;
         }
-        String hint = "Use the Excel file from Paytm (Balance & History → Download Statement → Excel). "
-                + "It has a “Passbook Payment History” tab with one row per payment.";
-        alert("No payments found in this file", hint);
+        new AlertDialog.Builder(this)
+                .setTitle("This isn't a Paytm statement")
+                .setMessage("No payments or expense sheets were found in this file.\n\n"
+                        + "For payments, use the Excel file from Paytm: Balance & History → Download Statement → Excel.\n\n"
+                        + "You can also open this file as a Notes sheet, to view and edit it. It won't be added to your expenses.")
+                .setPositiveButton("Open as notes", (d, w) -> openAsNotes(sheets))
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private void confirmRestore(String text) {
@@ -249,11 +287,22 @@ public class MainActivity extends Activity {
 
     private void confirmWorkbook(Map<String, List<List<String>>> sheets) {
         int thisYear = Calendar.getInstance().get(Calendar.YEAR);
-        String[] years = {String.valueOf(thisYear), String.valueOf(thisYear - 1)};
+        int guess = thisYear;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(20\\d\\d)").matcher(lastFileName);
+        if (m.find()) guess = Integer.parseInt(m.group(1));
+        TreeSet<Integer> ys = new TreeSet<>(java.util.Collections.reverseOrder());
+        ys.add(guess);
+        ys.add(thisYear);
+        ys.add(thisYear - 1);
+        List<Integer> yl = new ArrayList<>(ys);
+        yl.remove(Integer.valueOf(guess));
+        yl.add(0, guess);
+        String[] labels = new String[yl.size()];
+        for (int i = 0; i < yl.size(); i++) labels[i] = yl.get(i) + (i == 0 && m.find(0) ? "  (from the file name)" : "");
         new AlertDialog.Builder(this)
                 .setTitle("Which year are these rows from?")
-                .setItems(years, (d, which) -> {
-                    int year = Integer.parseInt(years[which]);
+                .setItems(labels, (d, which) -> {
+                    int year = yl.get(which);
                     List<Entry> rows = Importer.parseWorkbook(sheets, year);
                     int car = 0, bike = 0, gen = 0;
                     for (Entry e : rows) {
@@ -262,17 +311,17 @@ public class MainActivity extends Activity {
                         else gen++;
                     }
                     String msg = "CarTracker: " + car + " rows\nBikeTracker: " + bike + " rows\nExpenses: " + gen + " rows\n\n"
-                            + "Only these three sheets are read. Odometer readings aren't kept."
-                            + (book.hasWorkbookRows() ? "\n\nRows from your earlier workbook import will be replaced." : "");
+                            + "Rows already in the app (same sheet, date and amount) are skipped, so importing the same "
+                            + "or an overlapping file again is safe. Only these three sheets are read.";
                     new AlertDialog.Builder(this)
-                            .setTitle("Import " + rows.size() + " rows for " + year + "?")
+                            .setTitle("Import " + year + " expenses?")
                             .setMessage(msg)
                             .setPositiveButton("Import", (d2, w) -> {
-                                book.replaceWorkbookRows(rows);
+                                Importer.MergeResult r = Importer.mergeWorkbook(rows, book.entries);
                                 book.save();
                                 tab = Sheets.GENERAL;
                                 render();
-                                Toast.makeText(this, rows.size() + " rows imported", Toast.LENGTH_LONG).show();
+                                alert("Excel imported", r.message());
                             })
                             .setNegativeButton("Cancel", null)
                             .show();
@@ -306,9 +355,43 @@ public class MainActivity extends Activity {
         startActivityForResult(i, REQ_EXPORT);
     }
 
+    private void startNoteExport(NoteSheet n) {
+        noteToExport = n;
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        i.putExtra(Intent.EXTRA_TITLE, n.name.replaceAll("[\\\\/:*?\"<>|]", " ").trim() + ".xlsx");
+        startActivityForResult(i, REQ_NOTE_EXPORT);
+    }
+
+    private void writeNoteExport(Uri uri) {
+        if (noteToExport == null) return;
+        try (OutputStream os = getContentResolver().openOutputStream(uri, "wt")) {
+            Importer.exportNote(noteToExport).write(os);
+            Toast.makeText(this, "Saved " + noteToExport.name + ".xlsx", Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            alert("Couldn't save", e.getMessage());
+        }
+    }
+
+    private void openAsNotes(Map<String, List<List<String>>> sheets) {
+        List<NoteSheet> ns = Importer.asNotes(sheets);
+        if (ns.isEmpty()) { alert("Nothing to open", "This file has no filled-in cells."); return; }
+        String base = lastFileName.replaceAll("(?i)\\.(xlsx|xls|csv)$", "").trim();
+        for (NoteSheet n : ns) {
+            if (ns.size() == 1 && !base.isEmpty()) n.name = base;
+            book.notes.add(n);
+        }
+        book.save();
+        tab = TAB_NOTES;
+        openNote = ns.size() == 1 ? ns.get(0) : null;
+        render();
+        Toast.makeText(this, ns.size() == 1 ? "Opened as a notes sheet" : "Opened " + ns.size() + " notes sheets", Toast.LENGTH_LONG).show();
+    }
+
     private void writeExport(Uri uri) {
         try (OutputStream os = getContentResolver().openOutputStream(uri, "wt")) {
-            Importer.export(book.entries, exportYear, book.notes).write(os);
+            Importer.export(book.entries, exportYear).write(os);
             Toast.makeText(this, "Saved Expenses " + exportYear + ".xlsx", Toast.LENGTH_LONG).show();
         } catch (Exception e) {
             alert("Couldn't save", e.getMessage());
@@ -325,15 +408,22 @@ public class MainActivity extends Activity {
         HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
         LinearLayout tabs = new LinearLayout(this);
-        tabs.setPadding(dp(6), dp(6), dp(6), 0);
+        tabs.setPadding(dp(6), dp(8), dp(6), 0);
+        hs.setBackgroundColor(Color.WHITE);
         for (int i = 0; i < TAB_IDS.length; i++) {
             Button b = new Button(this);
             b.setAllCaps(false);
             b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             b.setMinWidth(0);
-            b.setPadding(dp(12), 0, dp(12), 0);
+            b.setMinHeight(0);
+            b.setMinimumHeight(0);
+            b.setStateListAnimator(null);
+            b.setPadding(dp(14), dp(8), dp(14), dp(8));
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.setMargins(dp(3), 0, dp(3), dp(6));
+            b.setLayoutParams(tlp);
             final String id = TAB_IDS[i];
-            b.setOnClickListener(v -> { tab = id; if (TAB_NOTES.equals(id)) openNote = null; render(); });
+            b.setOnClickListener(v -> { tab = id; sheetFilter = ""; if (TAB_NOTES.equals(id)) openNote = null; render(); });
             tabs.addView(b);
             tabButtons[i] = b;
         }
@@ -365,10 +455,17 @@ public class MainActivity extends Activity {
             if (TAB_SORT.equals(TAB_IDS[i]) && pending > 0) name += " (" + pending + ")";
             tabButtons[i].setText(name);
             tabButtons[i].setTypeface(null, on ? Typeface.BOLD : Typeface.NORMAL);
-            tabButtons[i].setTextColor(on ? GREEN : GREY);
+            tabButtons[i].setTextColor(on ? Color.WHITE : Color.DKGRAY);
+            GradientDrawable pill = new GradientDrawable();
+            pill.setCornerRadius(dp(20));
+            pill.setColor(on ? GREEN : Color.WHITE);
+            pill.setStroke(dp(1), on ? GREEN : LINE);
+            tabButtons[i].setBackground(pill);
         }
+        updateSubtitle();
         list.removeAllViews();
-        if (TAB_NOTES.equals(tab)) renderNotes();
+        if (TAB_HELP.equals(tab)) renderHelp();
+        else if (TAB_NOTES.equals(tab)) renderNotes();
         else if (book.entries.isEmpty()) renderWelcome();
         else if (TAB_SORT.equals(tab)) { if (listMode) renderToSort(); else renderQuestions(); }
         else if (TAB_SKIPPED.equals(tab)) renderSkipped();
@@ -380,9 +477,12 @@ public class MainActivity extends Activity {
     private void updateBottom() {
         int ready = 0;
         for (Entry e : book.with(Entry.PENDING)) if (e.complete()) ready++;
-        if (TAB_NOTES.equals(tab)) {
+        if (TAB_HELP.equals(tab)) {
+            bottomButton.setText("Done");
+            bottomButton.setOnClickListener(v -> { tab = book.with(Entry.PENDING).isEmpty() ? Sheets.GENERAL : TAB_SORT; render(); });
+        } else if (TAB_NOTES.equals(tab)) {
             if (openNote == null) {
-                bottomButton.setText("＋ New notes sheet");
+                bottomButton.setText("＋ New blank sheet");
                 bottomButton.setOnClickListener(v -> newNoteSheet());
             } else {
                 bottomButton.setText("＋ Add row");
@@ -403,24 +503,147 @@ public class MainActivity extends Activity {
     // ================================================================ screens
 
     private void renderWelcome() {
+        LinearLayout hero = card();
+        hero.setPadding(dp(18), dp(18), dp(18), dp(18));
+        hero.addView(text("Welcome to Expense Book", 22, Color.BLACK, true));
+        hero.addView(pad(text("Your Car, Bike and General expenses in one place, in the same format as your Excel file. "
+                + "Works offline. Nothing is sent anywhere.", 14, GREY, false), 0, dp(6), 0, dp(4)));
+        list.addView(hero);
+
         LinearLayout c = card();
-        c.addView(text("Welcome to Expense Book", 20, Color.BLACK, true));
-        c.addView(pad(text("Everything stays on this phone. Nothing is sent anywhere.", 14, GREY, false), 0, 4, 0, 10));
-        c.addView(text("1. Bring your current expenses (optional)", 15, Color.BLACK, true));
-        c.addView(pad(text("Import your expense Excel file so this year's rows are included. Only CarTracker, "
-                + "BikeTracker and Expenses are read.", 14, GREY, false), 0, 2, 0, 6));
-        Button wb = button("Import my expense workbook", false);
+        c.setPadding(dp(18), dp(14), dp(18), dp(16));
+        c.addView(step("1", "Bring your current expenses", "Optional. Import your expense Excel file. "
+                + "CarTracker, BikeTracker and Expenses are read; other tabs are left alone."));
+        Button wb = button("Import my Excel file", false);
         wb.setOnClickListener(v -> pickFile());
-        c.addView(wb);
-        c.addView(pad(text("2. Import a Paytm statement", 15, Color.BLACK, true), 0, 14, 0, 0));
-        c.addView(pad(text("In Paytm: Balance & History → Download Statement → Excel. Then tap the download "
-                + "notification → Share → Expense Book. Or tap the button below and pick the file.", 14, GREY, false), 0, 2, 0, 6));
+        c.addView(pad(wb, 0, dp(6), 0, dp(10)));
+        c.addView(step("2", "Import a Paytm statement", "In Paytm: Balance & History → Download Statement → Excel. "
+                + "Then tap the download notification → Share → Expense Book."));
         Button pt = button("Import Paytm statement", true);
         pt.setOnClickListener(v -> pickFile());
-        c.addView(pt);
+        c.addView(pad(pt, 0, dp(6), 0, dp(10)));
+        c.addView(step("3", "Answer a few questions", "Most payments are sorted by themselves: Paytm's tags, "
+                + Merchants.count() + " known shops and apps (Swiggy, Zepto, Uber, IRCTC…), and your earlier answers. "
+                + "The app only asks about the rest, like fuel: car or bike?"));
+        list.addView(c);
+        TextView help = text("How does it work? Read Help & tips ›", 15, GREEN, true);
+        help.setPadding(dp(6), dp(12), dp(6), dp(12));
+        help.setOnClickListener(v -> { tab = TAB_HELP; render(); });
+        list.addView(help);
+    }
+
+    private View step(String n, String title, String body) {
+        LinearLayout row = new LinearLayout(this);
+        row.setPadding(0, dp(6), 0, 0);
+        TextView num = text(n, 15, Color.WHITE, true);
+        num.setGravity(Gravity.CENTER);
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(GREEN);
+        num.setBackground(dot);
+        LinearLayout.LayoutParams nl = new LinearLayout.LayoutParams(dp(28), dp(28));
+        nl.setMargins(0, dp(2), dp(12), 0);
+        row.addView(num, nl);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(text(title, 16, Color.BLACK, true));
+        col.addView(pad(text(body, 14, GREY, false), 0, dp(2), 0, 0));
+        row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        return row;
+    }
+
+    // ================================================================ tips and help
+
+    /** A short tip at the top of a screen, until the user taps "Got it". */
+    private void tip(String key, String body) {
+        if (prefs.getBoolean("tip_" + key, false)) return;
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(14), dp(12), dp(14), dp(6));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor("#EEF6FF"));
+        bg.setStroke(dp(1), Color.parseColor("#C9E0FB"));
+        bg.setCornerRadius(dp(12));
+        c.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(8), 0, dp(4));
+        c.setLayoutParams(lp);
+        c.addView(text("💡 " + body, 14, Color.parseColor("#1F3A5F"), false));
+        TextView ok = text("Got it", 14, Color.parseColor("#1F5FAF"), true);
+        ok.setGravity(Gravity.END);
+        ok.setPadding(0, dp(6), 0, dp(6));
+        ok.setOnClickListener(v -> {
+            prefs.edit().putBoolean("tip_" + key, true).apply();
+            list.removeView(c);
+        });
+        c.addView(ok);
         list.addView(c);
     }
 
+    private static final String[][] HELP = {
+            {"📥 Getting your Paytm statement",
+                    "In Paytm, open Balance & History → Download Statement, choose the dates and Excel. When it's ready, "
+                            + "tap the download notification → Share → Expense Book. Or use ⋮ → Import Paytm statement and pick the file."},
+            {"🔁 Can I import the same file twice?",
+                    "Yes, overlaps are safe. A Paytm payment is recognised by its UPI reference, so it's never added twice. "
+                            + "When you import an Excel file (your workbook or one exported from this app), rows that are already in the "
+                            + "app with the same sheet, date and amount are skipped, and only new rows are added. Nothing is removed."},
+            {"🤖 How sorting works",
+                    "Every payment is checked in this order:\n"
+                            + "1. Already typed in your sheet (same date and amount)? Skipped, so it isn't counted twice.\n"
+                            + "2. Paid to this payee before? Same sheet and category as last time.\n"
+                            + "3. A known shop or app (Swiggy → food, Zepto → Grocery, Uber → taxi, Airtel → recharge, FASTag → Car Toll…)?\n"
+                            + "4. Paytm's tag (Food, Groceries, Shopping, Medical, Travel…)?\n"
+                            + "Anything else is asked in To sort. Fuel is always asked, because only you know if it was the car or the bike."},
+            {"❓ Answering questions",
+                    "Tap one of the big answers. “Same answer for … more from this payee” answers all their payments at once. "
+                            + "Money sent to family or to your own account isn't an expense: tap Skip. Made a mistake? Tap ↶ Undo. "
+                            + "Not sure yet? Tap Later."},
+            {"✍️ Cash and other payments",
+                    "Open Car, Bike or General and tap ＋ Add expense by hand. These count in every total and export, the same as Paytm payments. "
+                            + "Tap any expense to change or delete it."},
+            {"📊 Totals and Excel",
+                    "Summary shows this month, each month of the year and your top categories. ⋮ → Export to Excel saves "
+                            + "CarTracker, BikeTracker, Expenses and Total Expense in the same columns as your workbook. Save it to Google Drive to open it in Google Sheets."},
+            {"📝 Notes",
+                    "Notes are blank sheets for anything: lists, a service log, phone numbers. They're kept apart from your expenses and never "
+                            + "added to any total. Each notes sheet can be saved as its own Excel file, and any Excel file can be opened as notes."},
+            {"💾 Backup and updates",
+                    "⋮ → Back up my data saves everything (expenses, answers and notes) in one file. Always back up before installing "
+                            + "a new version; if Android asks you to uninstall the old one first, install the new one and use ⋮ → Restore from backup."},
+            {"🔒 Privacy",
+                    "The app has no permissions and no internet access. Your files are opened only when you pick or share them."},
+    };
+
+    private void renderHelp() {
+        list.addView(pad(text("Help & tips", 22, Color.BLACK, true), dp(4), dp(10), dp(4), dp(2)));
+        for (String[] h : HELP) {
+            LinearLayout c = card();
+            c.addView(text(h[0], 16, Color.BLACK, true));
+            c.addView(pad(text(h[1], 14, Color.DKGRAY, false), 0, dp(6), 0, 0));
+            list.addView(c);
+        }
+        TextView reset = text("Show the tips on each screen again", 14, GREEN, false);
+        reset.setPadding(dp(4), dp(10), dp(4), dp(14));
+        reset.setOnClickListener(v -> {
+            SharedPreferences.Editor ed = prefs.edit();
+            for (String k : prefs.getAll().keySet()) if (k.startsWith("tip_")) ed.remove(k);
+            ed.apply();
+            Toast.makeText(this, "Tips are back", Toast.LENGTH_SHORT).show();
+        });
+        list.addView(reset);
+    }
+
+    /** Action bar subtitle: what's been spent this month. */
+    private void updateSubtitle() {
+        if (getActionBar() == null) return;
+        Calendar c = Calendar.getInstance();
+        int y = c.get(Calendar.YEAR), m = c.get(Calendar.MONTH) + 1;
+        double t = 0;
+        for (Entry e : book.entries) if (Entry.SORTED.equals(e.status) && e.year == y && e.month == m) t += e.amount;
+        getActionBar().setSubtitle(book.entries.isEmpty() ? "Offline expense tracker"
+                : Sheets.MONTHS[m - 1] + " so far: " + Fmt.money(t));
+    }
 
     // ================================================================ one question at a time
 
@@ -444,6 +667,8 @@ public class MainActivity extends Activity {
             addSkippedLink();
             return;
         }
+        tip("sort", "Answer each payment once. The app remembers the payee and sorts it by itself next time. "
+                + "Money sent to family or your own account isn't an expense: tap Skip.");
         int i = Math.floorMod(questionOffset, pending.size());
         Entry e = pending.get(i);
 
@@ -687,10 +912,16 @@ public class MainActivity extends Activity {
     private void renderNotes() {
         if (openNote != null && !book.notes.contains(openNote)) openNote = null;
         if (openNote != null) { renderGrid(openNote); return; }
-        list.addView(pad(text("Your own sheets for personal notes. Type anything; nothing is calculated. "
-                + "They're included in Back up and in Export to Excel.", 14, GREY, false), dp(4), dp(8), dp(4), dp(6)));
+        tip("notes", "Notes are blank sheets for anything: lists, a service log, phone numbers. "
+                + "They're kept apart from your expenses, never added to totals, and each can be saved as its own Excel file.");
+        LinearLayout tools = new LinearLayout(this);
+        tools.setPadding(0, dp(6), 0, dp(2));
+        Button openX = button("📂 Open an Excel file", false);
+        openX.setOnClickListener(v -> { importAsNotes = true; openPicker(); });
+        tools.addView(openX, new LinearLayout.LayoutParams(0, dp(46), 1));
+        list.addView(tools);
         if (book.notes.isEmpty()) {
-            TextView t = text("No notes sheets yet.\nTap “＋ New notes sheet” below.", 15, GREY, false);
+            TextView t = text("No notes yet.\nTap “＋ New blank sheet” below to start one.", 15, GREY, false);
             t.setGravity(Gravity.CENTER);
             list.addView(pad(t, dp(16), dp(30), dp(16), dp(16)));
         }
@@ -705,18 +936,46 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Starting layouts for a new notes sheet: {name, headings...}. */
+    private static final String[][] TEMPLATES = {
+            {"Blank sheet"},
+            {"To-do list", "Task", "Due", "Done ✓", "Note"},
+            {"Shopping list", "Item", "Qty", "Shop", "Bought ✓"},
+            {"Vehicle service log", "Date", "Vehicle", "Work done", "Garage", "Km", "Note"},
+            {"Money lent & borrowed", "Date", "Person", "Given / Taken", "Amount", "Returned ✓", "Note"},
+            {"Contacts", "Name", "Phone", "For", "Note"},
+            {"Documents & renewals", "Document", "Number", "Renewal date", "Note"},
+    };
+
     private void newNoteSheet() {
+        String[] names = new String[TEMPLATES.length];
+        for (int i = 0; i < TEMPLATES.length; i++) {
+            names[i] = TEMPLATES[i].length == 1 ? "⬜  Blank sheet"
+                    : "📋  " + TEMPLATES[i][0] + "   (" + String.join(", ", Arrays.copyOfRange(TEMPLATES[i], 1, TEMPLATES[i].length)) + ")";
+        }
+        new AlertDialog.Builder(this).setTitle("New notes sheet")
+                .setItems(names, (d, w) -> nameNewSheet(TEMPLATES[w]))
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void nameNewSheet(String[] template) {
         EditText name = new EditText(this);
-        name.setHint("e.g. Shopping list, Car service log");
+        name.setHint("e.g. Shopping list, Trip plan");
+        if (template.length > 1) name.setText(template[0]);
         name.setSingleLine(true);
+        name.setSelectAllOnFocus(true);
         name.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         LinearLayout box = new LinearLayout(this);
         box.setPadding(dp(20), dp(8), dp(20), 0);
         box.addView(name, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        new AlertDialog.Builder(this).setTitle("New notes sheet").setView(box)
+        new AlertDialog.Builder(this).setTitle("Name the sheet").setView(box)
                 .setPositiveButton("Create", (d, w) -> {
                     String n = name.getText().toString().trim();
                     NoteSheet s = NoteSheet.create(n.isEmpty() ? "Notes " + (book.notes.size() + 1) : n);
+                    if (template.length > 1) {
+                        while (s.cols < template.length - 1) s.addColumn();
+                        for (int c = 1; c < template.length; c++) s.set(0, c - 1, template[c]);
+                    }
                     book.notes.add(s);
                     book.save();
                     openNote = s;
@@ -727,8 +986,11 @@ public class MainActivity extends Activity {
 
     private void noteMenu(NoteSheet n) {
         new AlertDialog.Builder(this).setTitle(n.name)
-                .setItems(new String[]{"Rename", "Delete sheet"}, (d, w) -> {
-                    if (w == 0) {
+                .setItems(new String[]{"Rename", "Save as Excel file", "Delete sheet"}, (d, w) -> {
+                    if (w == 1) {
+                        book.save();
+                        startNoteExport(n);
+                    } else if (w == 0) {
                         EditText name = new EditText(this);
                         name.setText(n.name);
                         name.setSingleLine(true);
@@ -775,8 +1037,8 @@ public class MainActivity extends Activity {
         menu.setOnClickListener(v -> noteMenu(n));
         bar.addView(menu);
         list.addView(bar);
-        list.addView(pad(text("Tap a cell to type. Long-press a row number or column letter to insert or delete.", 12, GREY, false),
-                dp(4), 0, dp(4), dp(6)));
+        list.addView(pad(text("Tap a cell to type; it saves by itself. Long-press a row number or column letter to insert or delete. "
+                + "⋮ saves this sheet as an Excel file.", 12, GREY, false), dp(4), 0, dp(4), dp(6)));
 
         int cellW = dp(130), headW = dp(40);
         LinearLayout grid = new LinearLayout(this);
@@ -965,11 +1227,67 @@ public class MainActivity extends Activity {
 
     private void renderSheet(String sheet) {
         List<Entry> rows = book.sheet(sheet);
+        tip("sheet", "Tap any expense to change or delete it. Paid in cash? Tap ＋ Add expense by hand; "
+                + "it's counted in every total and export, the same as Paytm payments.");
         if (rows.isEmpty()) {
-            TextView t = text("No expenses in " + Sheets.label(sheet) + " yet.", 15, GREY, false);
+            TextView t = text("No expenses in " + Sheets.label(sheet) + " yet.\n\nImport a Paytm statement, or tap "
+                    + "＋ Add expense by hand below.", 15, GREY, false);
             t.setGravity(Gravity.CENTER);
             list.addView(pad(t, dp(16), dp(40), dp(16), dp(16)));
             return;
+        }
+        // Header: this year's total and count
+        int year = Calendar.getInstance().get(Calendar.YEAR);
+        double yearTotal = 0;
+        int yearCount = 0;
+        for (Entry e : rows) if (e.year == year) { yearTotal += e.amount; yearCount++; }
+        LinearLayout head = card();
+        head.setPadding(dp(16), dp(14), dp(16), dp(14));
+        head.addView(text(Sheets.label(sheet) + " · " + year, 14, GREY, true));
+        head.addView(text(Fmt.money(yearTotal), 26, Color.BLACK, true));
+        head.addView(text(yearCount + (yearCount == 1 ? " expense" : " expenses") + " this year", 13, GREY, false));
+        list.addView(head);
+
+        EditText search = new EditText(this);
+        search.setHint("🔍  Search category, note or amount");
+        search.setSingleLine(true);
+        search.setText(sheetFilter);
+        search.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        GradientDrawable sb = new GradientDrawable();
+        sb.setColor(Color.WHITE);
+        sb.setCornerRadius(dp(10));
+        sb.setStroke(dp(1), LINE);
+        search.setBackground(sb);
+        search.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.setMargins(0, dp(4), 0, dp(2));
+        list.addView(search, slp);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        list.addView(body);
+        fillSheet(body, rows);
+        search.addTextChangedListener(watcher(t -> {
+            sheetFilter = t.trim();
+            fillSheet(body, rows);
+        }));
+    }
+
+    private void fillSheet(LinearLayout body, List<Entry> all) {
+        body.removeAllViews();
+        String q = sheetFilter.toLowerCase(Locale.ROOT);
+        List<Entry> rows = new ArrayList<>();
+        for (Entry e : all) {
+            if (q.isEmpty() || e.category.toLowerCase(Locale.ROOT).contains(q) || e.note.toLowerCase(Locale.ROOT).contains(q)
+                    || e.payee.toLowerCase(Locale.ROOT).contains(q) || Fmt.plain(e.amount).contains(q)) rows.add(e);
+        }
+        if (rows.isEmpty()) {
+            body.addView(pad(text("Nothing matches “" + sheetFilter + "”.", 14, GREY, false), dp(4), dp(14), dp(4), dp(4)));
+            return;
+        }
+        if (!q.isEmpty()) {
+            double t = 0;
+            for (Entry e : rows) t += e.amount;
+            body.addView(pad(text(rows.size() + " found · " + Fmt.money(t), 14, GREEN, true), dp(4), dp(10), dp(4), 0));
         }
         int curYear = -1, curMonth = -1;
         LinearLayout group = null;
@@ -983,16 +1301,21 @@ public class MainActivity extends Activity {
                 total = 0;
                 LinearLayout head = new LinearLayout(this);
                 head.setPadding(dp(4), dp(14), dp(4), dp(4));
-                head.addView(text(Sheets.MONTHS[e.month - 1] + " " + e.year, 16, Color.BLACK, true),
+                head.addView(text(Sheets.MONTHS[Math.max(0, e.month - 1)] + " " + e.year, 16, Color.BLACK, true),
                         new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-                groupTotal = text("", 16, Color.BLACK, true);
+                groupTotal = text("", 16, GREEN, true);
                 head.addView(groupTotal);
-                list.addView(head);
+                body.addView(head);
                 group = card();
                 group.setPadding(dp(12), dp(4), dp(12), dp(4));
-                list.addView(group);
+                body.addView(group);
             }
             total += e.amount;
+            if (group.getChildCount() > 0) {
+                View line = new View(this);
+                line.setBackgroundColor(LINE);
+                group.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+            }
             group.addView(sheetRow(e));
         }
         if (groupTotal != null) groupTotal.setText(Fmt.money(total));
@@ -1003,11 +1326,18 @@ public class MainActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(0, dp(9), 0, dp(9));
-        TextView day = text(e.day > 0 ? String.valueOf(e.day) : "–", 15, GREY, false);
-        row.addView(day, new LinearLayout.LayoutParams(dp(30), ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView day = text(e.day > 0 ? String.valueOf(e.day) : "–", 15, GREEN, true);
+        day.setGravity(Gravity.CENTER);
+        GradientDrawable db = new GradientDrawable();
+        db.setColor(GREEN_SOFT);
+        db.setCornerRadius(dp(8));
+        day.setBackground(db);
+        LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(dp(34), dp(34));
+        dl.setMargins(0, 0, dp(10), 0);
+        row.addView(day, dl);
         LinearLayout mid = new LinearLayout(this);
         mid.setOrientation(LinearLayout.VERTICAL);
-        mid.addView(text(e.category, 15, Color.BLACK, false));
+        mid.addView(text(e.category + ("manual".equals(e.source) ? "  ✍️" : ""), 15, Color.BLACK, false));
         if (!e.note.isEmpty()) {
             TextView n = text(e.note, 13, GREY, false);
             n.setSingleLine(true);
@@ -1038,6 +1368,9 @@ public class MainActivity extends Activity {
         yearRow.addView(next, new LinearLayout.LayoutParams(dp(56), dp(44)));
         list.addView(yearRow);
 
+        tip("summary", "Totals by month for Car, Bike and General, including expenses you added by hand. "
+                + "Export saves your 3 sheets plus Total Expense to an Excel file.");
+        renderThisMonth();
         double[][] t = new double[13][4];   // [month][car, bike, general, total]
         for (Entry e : book.entries) {
             if (!Entry.SORTED.equals(e.status) || e.year != summaryYear || e.month < 1) continue;
@@ -1059,9 +1392,79 @@ public class MainActivity extends Activity {
                 Fmt.short_(t[12][3]), true));
         list.addView(c);
         if (t[12][3] == 0) list.addView(pad(text("No expenses in " + summaryYear + ".", 14, GREY, false), dp(4), dp(6), 0, 0));
+        else renderTopCategories(t[12][3]);
         Button exp = button("Export " + summaryYear + " to Excel", false);
         exp.setOnClickListener(v -> startExport(summaryYear));
         list.addView(pad(exp, 0, dp(10), 0, 0));
+    }
+
+    private void renderThisMonth() {
+        Calendar c = Calendar.getInstance();
+        int y = c.get(Calendar.YEAR), m = c.get(Calendar.MONTH) + 1;
+        int py = m == 1 ? y - 1 : y, pm = m == 1 ? 12 : m - 1;
+        double now = 0, before = 0;
+        double[] split = new double[3];
+        for (Entry e : book.entries) {
+            if (!Entry.SORTED.equals(e.status)) continue;
+            if (e.year == y && e.month == m) {
+                now += e.amount;
+                split[Sheets.CAR.equals(e.sheet) ? 0 : Sheets.BIKE.equals(e.sheet) ? 1 : 2] += e.amount;
+            } else if (e.year == py && e.month == pm) before += e.amount;
+        }
+        LinearLayout card = card();
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(GREEN);
+        bg.setCornerRadius(dp(14));
+        card.setBackground(bg);
+        card.addView(text(Sheets.MONTHS[m - 1] + " so far", 14, Color.parseColor("#CDEBDA"), true));
+        card.addView(text(Fmt.money(now), 30, Color.WHITE, true));
+        String cmp = before > 0 ? Fmt.money(Math.abs(now - before)) + (now <= before ? " less than " : " more than ")
+                + "all of " + Sheets.MONTHS[pm - 1] + " (" + Fmt.money(before) + ")" : "";
+        if (!cmp.isEmpty()) card.addView(text(cmp, 13, Color.parseColor("#E6F4EC"), false));
+        card.addView(pad(text("🚗 " + Fmt.short_(split[0]) + "     🏍 " + Fmt.short_(split[1]) + "     🧾 " + Fmt.short_(split[2]),
+                14, Color.WHITE, false), 0, dp(8), 0, 0));
+        list.addView(card);
+    }
+
+    private void renderTopCategories(double yearTotal) {
+        Map<String, Double> sum = new java.util.HashMap<>();
+        Map<String, String> label = new java.util.HashMap<>();
+        for (Entry e : book.entries) {
+            if (!Entry.SORTED.equals(e.status) || e.year != summaryYear || e.category.trim().isEmpty()) continue;
+            String key = e.sheet + "|" + e.category.trim().toLowerCase(Locale.ROOT);
+            sum.merge(key, e.amount, Double::sum);
+            label.putIfAbsent(key, (Sheets.CAR.equals(e.sheet) ? "🚗 " : Sheets.BIKE.equals(e.sheet) ? "🏍 " : "") + e.category.trim());
+        }
+        List<String> keys = new ArrayList<>(sum.keySet());
+        keys.sort((a, b) -> Double.compare(sum.get(b), sum.get(a)));
+        list.addView(pad(text("Where the money went in " + summaryYear, 16, Color.BLACK, true), dp(4), dp(16), dp(4), dp(2)));
+        LinearLayout c = card();
+        double max = keys.isEmpty() ? 1 : sum.get(keys.get(0));
+        for (int i = 0; i < Math.min(8, keys.size()); i++) {
+            String k = keys.get(i);
+            double v = sum.get(k);
+            LinearLayout r = new LinearLayout(this);
+            r.setPadding(0, dp(6), 0, dp(2));
+            r.addView(text(label.get(k), 14, Color.BLACK, false), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            r.addView(text(Fmt.short_(v) + "  ·  " + Math.round(v * 100 / yearTotal) + "%", 14, Color.BLACK, true));
+            c.addView(r);
+            LinearLayout track = new LinearLayout(this);
+            GradientDrawable tb = new GradientDrawable();
+            tb.setColor(Color.parseColor("#EEF2EF"));
+            tb.setCornerRadius(dp(4));
+            track.setBackground(tb);
+            View bar = new View(this);
+            GradientDrawable bb = new GradientDrawable();
+            bb.setColor(GREEN);
+            bb.setCornerRadius(dp(4));
+            bar.setBackground(bb);
+            float w = (float) Math.max(0.02, v / max);
+            track.addView(bar, new LinearLayout.LayoutParams(0, dp(8), w));
+            track.addView(new View(this), new LinearLayout.LayoutParams(0, dp(8), 1 - w));
+            c.addView(track, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(8)));
+        }
+        list.addView(c);
     }
 
     private View summaryRow(String a, String b, String c, String d, String e, boolean bold) {
@@ -1129,7 +1532,7 @@ public class MainActivity extends Activity {
         sp.setAdapter(ad);
         step2.addView(sp);
         EditText own = new EditText(this);
-        own.setHint("Type the category");
+        own.setHint("Type the category, e.g. car loan");
         own.setSingleLine(true);
         step2.addView(own);
         int idx = items.indexOf(e.category);
@@ -1158,6 +1561,7 @@ public class MainActivity extends Activity {
         step2.addView(label("Note (optional)"));
         EditText note = new EditText(this);
         note.setText(e.note);
+        note.setHint("e.g. Dinner with family, Mumbai trip");
         note.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         step2.addView(note);
         note.addTextChangedListener(watcher(s -> e.note = s.trim()));
@@ -1194,6 +1598,8 @@ public class MainActivity extends Activity {
         box.addView(label("Amount (₹)"));
         EditText amount = new EditText(this);
         amount.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        amount.setHint("e.g. 250");
+        amount.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         if (e.amount > 0) amount.setText(Fmt.plain(e.amount));
         box.addView(amount);
 

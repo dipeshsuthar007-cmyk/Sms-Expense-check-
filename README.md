@@ -3,9 +3,10 @@
 An offline Android app for your expenses, in the same layout as your Excel workbook:
 **CarTracker**, **BikeTracker** and **Expenses**.
 
-- **Import a Paytm statement** and payments are sorted automatically by Paytm's tags
+- **Import a Paytm statement** and payments are sorted automatically: by your earlier answers,
+  by about 280 known shops and apps (Swiggy, Zepto, DMart, Uber, IRCTC, Airtel, Torrent Power, FASTag…),
   (Food → food, Groceries → Grocery, Shopping → shopping, Medical → Medicine, Travel → travel…)
-  and by what you chose before for the same payee.
+  and by Paytm's tags.
 - **It asks only about unclear payments:** fuel (Car or Bike?), money sent to people, and Miscellaneous.
 - **Export to Excel** in your format (the three sheets plus Total Expense) whenever you want.
 - **No permissions and no internet.** Everything stays on the phone.
@@ -29,7 +30,7 @@ Android asks to allow installing from your browser the first time. If you instal
 ## Every few weeks
 
 1. Download a new Paytm statement and share it to Expense Book. Overlapping dates are fine:
-   a payment is never imported twice.
+   a payment is never imported twice (it's recognised by its UPI reference).
 2. Open **To sort**. It asks one question at a time, e.g. *"Fuel at Kripa Petroleum. Car or bike?"*,
    with one-tap answers (🚗 Car · CNG, 🏍 Bike · Petrol…), **Skip**, or **Something else** for every category.
    One answer can cover all payments to the same payee. **↶ Undo** fixes a wrong tap, **Later** comes back to it.
@@ -37,13 +38,24 @@ Android asks to allow installing from your browser the first time. If you instal
 3. Payments already typed into your workbook by hand (same day and amount) are skipped automatically.
    See ⋮ → **Skipped payments** to put one back.
 
-Tap any expense in Car, Bike or General to edit or delete it. **＋ Add expense by hand** covers cash.
+Tap any expense in Car, Bike or General to edit or delete it, or search them. **＋ Add expense by hand** covers cash;
+these are counted in every total and export. **Summary** shows this month against last month, each month of the year,
+and where the money went. ⋮ → **Help & tips** explains everything in the app.
+
+## Importing Excel again
+
+⋮ → **Import Excel** takes your workbook or a file exported from this app. Rows already in the app
+(same sheet, date and amount) are skipped and only new rows are added; nothing is removed. So importing
+the same or an overlapping file again is safe. The year is read from the file name when it has one.
 
 ## 📝 Notes
 
-Your own sheets for personal notes, in a grid like Excel (A, B, C… and row numbers). Tap a cell to type,
-**＋ Add row** / **＋ Column**, and long-press a row number or column letter to insert or delete.
-Nothing is calculated. Notes are included in the backup and as extra tabs in Export to Excel.
+Blank sheets for personal notes, in a grid like Excel (A, B, C… and row numbers), kept apart from your
+expenses and never added to any total. Start blank or from a template (to-do list, shopping list,
+vehicle service log, money lent & borrowed, contacts, documents & renewals). Tap a cell to type,
+**＋ Add row** / **＋ Column**, long-press a row number or column letter to insert or delete.
+⋮ on a sheet saves it as its own Excel file, and **Open an Excel file** turns any Excel file into notes.
+Notes are included in the backup.
 
 ## Export and backup
 

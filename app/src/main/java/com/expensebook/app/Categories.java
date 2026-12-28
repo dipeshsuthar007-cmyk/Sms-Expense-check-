@@ -28,7 +28,7 @@ public final class Categories {
             new Group("💇 Personal", "haircut", "personal care", "laundry"),
             new Group("📱 Bills & apps", "recharge", "DTH", "subscription", "software"),
             new Group("💰 Money & EMI", "Gold EMI", "loan EMI", "insurance", "investment", "bank charges", "tax"),
-            new Group("👪 Family & social", "family", "donation & pooja", "functions", "education", "kids"),
+            new Group("👪 Family & social", "family", "donation & pooja", "functions", "Matrimony", "education", "kids"),
             new Group("🎉 Fun", "movie", "outing", "holiday"),
             new Group("📦 Other", "other"),
     };
@@ -99,6 +99,8 @@ public final class Categories {
 
     /** A general category guessed from the payee's name, or null. */
     public static String hintFor(String payee) {
+        String[] known = Merchants.lookup(payee);
+        if (known != null && Sheets.GENERAL.equals(known[0])) return known[1];
         for (String[] h : PAYEE_HINTS) if (matches(payee, h[0])) return h[1];
         return null;
     }
